@@ -6,6 +6,8 @@
 
 Space Surfer is a free, open-source disk space analyzer for macOS. Scan a disk or folder, explore what takes up space, and compare saved scans to see what grew. Find large or older files, review them before moving them to Trash, and rescan the folders you’ve changed.
 
+[Space Surfer website](https://dderugin.github.io/space-surfer/)
+
 **[Download Space Surfer v0.2.0 for macOS (.dmg)](https://github.com/dderugin/space-surfer/releases/download/v0.2.0/Space-Surfer-v0.2.0-macOS.dmg)**
 
 Requires macOS 14 or later on Apple silicon or Intel. Open the DMG and drag **Space Surfer.app** into **Applications**. A [ZIP download](https://github.com/dderugin/space-surfer/releases/download/v0.2.0/Space-Surfer-v0.2.0-macOS.zip) is also available.

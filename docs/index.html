@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Space Surfer — Free Disk Space Analyzer for Mac</title>
+  <meta name="description" content="Find what takes up space on your Mac. Space Surfer is a free, open-source disk analyzer with treemaps, saved scan comparisons, and cleanup review.">
+  <link rel="canonical" href="https://dderugin.github.io/space-surfer/">
+  <link rel="icon" href="images/icon.png" type="image/png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Space Surfer — Free Disk Space Analyzer for Mac">
+  <meta property="og:description" content="Explore disk usage, compare scans, and find files to clean up.">
+  <meta property="og:url" content="https://dderugin.github.io/space-surfer/">
+  <meta property="og:image" content="https://dderugin.github.io/space-surfer/images/space-surfer-macos-disk-usage-treemap-v0.2.0.jpg">
+  <meta property="og:image:alt" content="Space Surfer treemap and folder browser">
+  <meta name="theme-color" content="#10201d">
+  <link rel="stylesheet" href="styles.css">
+  <script src="download.js" defer></script>
+</head>
+<body>
+  <header class="shell site-header">
+    <a class="brand" href="./"><img src="images/icon.png" alt="" width="32" height="32"> Space Surfer</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="https://github.com/dderugin/space-surfer">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero shell">
+      <h1>See what takes up<br class="wide-only"> space on your Mac.</h1>
+      <p>Explore your disks and folders with an interactive map, compare scans over time, and review files before moving them to Trash.</p>
+      <div class="actions">
+        <a class="download" id="download" href="https://github.com/dderugin/space-surfer/releases/download/v0.2.0/Space-Surfer-v0.2.0-macOS.dmg">Download for Mac <span aria-hidden="true">↓</span></a>
+        <a class="text-link" href="https://github.com/dderugin/space-surfer/releases/latest">Latest release</a>
+      </div>
+      <p class="requirements">Free and open source · macOS 14+ · Apple silicon and Intel</p>
+    </section>
+
+    <figure class="shell hero-shot">
+      <img src="images/space-surfer-macos-disk-usage-treemap-v0.2.0.jpg" width="2000" height="1213" alt="Studio Library scan showing a treemap, file type breakdown, and folders sorted by size" fetchpriority="high">
+    </figure>
+
+    <section class="shell features" id="features" aria-labelledby="features-title">
+      <h2 id="features-title">From disk scan to cleanup</h2>
+      <div class="feature-grid">
+        <section>
+          <h3>Find large or older files</h3>
+          <p>Search and filter by folder, file type, size, or age. Preview candidates with Quick Look and collect them in Cleanup Review.</p>
+        </section>
+        <section>
+          <h3>See what changed</h3>
+          <p>Save and compare scans, export folder baselines, and rescan individual folders after making changes.</p>
+        </section>
+        <section>
+          <h3>Understand unaccounted space</h3>
+          <p>See which folders were skipped, plus volume usage and snapshot counts where macOS provides them.</p>
+        </section>
+      </div>
+    </section>
+
+    <section class="shell detail" aria-labelledby="sunburst-title">
+      <div>
+        <h2 id="sunburst-title">Explore from any angle</h2>
+        <p>Switch between treemap and sunburst views, or rank the largest files in a folder and its subfolders.</p>
+        <p>Scans run on your Mac. The app checks GitHub for signed updates.</p>
+      </div>
+      <figure>
+        <img src="images/space-surfer-macos-disk-usage-sunburst-v0.2.0.jpg" width="2000" height="1213" alt="Studio Library sunburst with a ranked list of its biggest files" loading="lazy">
+      </figure>
+    </section>
+  </main>
+
+  <footer class="shell site-footer">
+    <span>Space Surfer · MIT License</span>
+    <a href="https://github.com/dderugin/space-surfer">Source code on GitHub</a>
+  </footer>
+</body>
+</html>
