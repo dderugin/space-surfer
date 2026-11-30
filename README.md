@@ -4,7 +4,7 @@
 [![Requires macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-blue?logo=apple)](#build-and-run-on-macos)
 [![MIT License](https://img.shields.io/github/license/dderugin/space-surfer)](LICENSE)
 
-Find what’s taking up space on your Mac. Space Surfer is a free, open-source disk space analyzer for macOS 14 and later. Scan your startup disk, an external drive, or a single folder, then use an interactive disk map to find the largest files and folders.
+Space Surfer is a free, open-source disk space analyzer for macOS. Scan a disk or folder, explore what takes up space, and compare saved scans to see what grew. Find large or older files, review them before moving them to Trash, and rescan the folders you’ve changed.
 
 **[Download Space Surfer v0.2.0 for macOS (.dmg)](https://github.com/dderugin/space-surfer/releases/download/v0.2.0/Space-Surfer-v0.2.0-macOS.dmg)**
 
@@ -12,16 +12,17 @@ Requires macOS 14 or later on Apple silicon or Intel. Open the DMG and drag **Sp
 
 This release is ad hoc signed and has no Apple notarization. If Gatekeeper shows a first-launch warning, see [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
-![Space Surfer for macOS showing disk usage in a treemap beside folders ranked by size](Assets/space-surfer-macos-disk-usage-treemap.jpg)
+![Space Surfer for macOS showing the Studio Library treemap, a file type breakdown, and folders ranked by size](Assets/space-surfer-macos-disk-usage-treemap.jpg)
 
 *Disk usage for the Studio Library sample folder.*
 
 ## What you can do
 
-- **See what’s using your storage.** Browse live disk usage in a treemap or sunburst chart and click into any folder for a closer look.
-- **Find your biggest files.** Rank files by allocated size across a folder and its subfolders, or search the entire scan by filename.
-- **Review files before freeing up space.** Preview items with Quick Look, reveal them in Finder, or move selected items to Trash.
-- **Scan locally.** Space Surfer reads file metadata on your Mac. Favorites and display preferences stay in macOS user defaults.
+- **Explore disk usage.** Drill into a live treemap or sunburst, browse folders, and see how space is distributed by file type.
+- **Find files to review.** Search by name, filter by folder, type, size, or age, and sort by allocated size or last modified date. Preview files with Quick Look and gather cleanup candidates before moving them to Trash.
+- **Track changes over time.** Save and compare scans, export folder baselines, and rescan individual folders after making changes.
+- **Understand missing space.** See what the scan skipped and inspect APFS volume usage and snapshot counts where macOS provides them.
+- **Keep scans local.** Space Surfer reads file metadata on your Mac and checks GitHub for signed app updates.
 
 ## Install with Homebrew
 
@@ -104,20 +105,17 @@ The suite exercises bulk and POSIX scans, ranking, removal, the scan session, an
 
 ## Benchmark
 
-Run `swift build -c release --product SpaceSurfBench`. Compare `.build/release/SpaceSurfBench bulk /path/to/fixture 1` for serial traversal with `.build/release/SpaceSurfBench bulk /path/to/fixture 4` for four workers. The native modes accept one to four workers and default to four. Use `posix` to benchmark the fallback, or `.build/release/SpaceSurfBench foundation /path/to/fixture` for the Foundation baseline. Each run reports elapsed time, entry count, allocated bytes, skips, and peak resident memory. For equivalent totals, use a readable fixture of ordinary files and folders on one volume.
+Space Surfer 0.2.0 on an Apple M4 Pro running macOS 27.2.1. Each result is the median of five warm, interleaved runs on an APFS fixture with 100,000 small files in 100 folders. All runs found 100,100 entries, 409,600,000 allocated bytes, and zero skips.
 
-These historical measurements predate storage of on-disk identities for removal checks. The table compares the original serial scanner with the worker-based scanner on two generated APFS fixtures of 100,000 files each. Each value is the median of five warm, interleaved runs on the development Mac.
+| Scanner | Workers | Time | Peak RSS |
+| --- | ---: | ---: | ---: |
+| Bulk | 1 | 0.110 s | 19.8 MiB |
+| Bulk | 4 | 0.045 s | 20.4 MiB |
+| POSIX fallback | 1 | 0.306 s | 18.9 MiB |
+| POSIX fallback | 4 | 0.114 s | 19.4 MiB |
+| Foundation totals | — | 0.358 s | 7.4 MiB |
 
-| Fixture | Mode | Previous serial | 1 worker | 2 workers | 3 workers | 4 workers |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 20 directories | Bulk | 0.189 s | 0.184 s | 0.148 s | 0.144 s | 0.131 s |
-| 10,100 directories | Bulk | 0.921 s | 0.898 s | 0.516 s | 0.373 s | 0.336 s |
-| 20 directories | POSIX | 0.228 s | 0.216 s | 0.122 s | 0.107 s | 0.091 s |
-| 10,100 directories | POSIX | 1.326 s | 1.244 s | 0.694 s | 0.539 s | 0.483 s |
-
-All runs agreed on entry counts, 12,800,000 allocated bytes, and zero skips. Median peak RSS for the original serial and new four-worker builds ranged from 12.7 to 13.6 MiB across the two modes and fixtures.
-
-In an earlier comparison on a generated APFS fixture of 999,000 files and 1,000 directories, the original serial bulk scanner and Foundation both counted 65,536,000 allocated bytes and zero skips. The first measured pass took 2.07 s in bulk mode and 4.90 s in Foundation. Across two warm repeats, the medians were 2.03 s and 4.62 s respectively. Peak process RSS ranged from 25.9 to 26.8 MiB for the bulk scanner, which keeps the live browsing index, and from 7.6 to 7.7 MiB for the Foundation totals-only baseline.
+Build with `swift build -c release --product SpaceSurfBench`. For example, run `.build/release/SpaceSurfBench bulk /path/to/fixture 4`.
 
 ## License
 
