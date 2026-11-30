@@ -12,7 +12,7 @@ Requires macOS 14 or later on Apple silicon or Intel. Open the DMG and drag **Sp
 
 This release is ad hoc signed and has no Apple notarization. If Gatekeeper shows a first-launch warning, see [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
-![Space Surfer for macOS showing the Studio Library treemap, a file type breakdown, and folders ranked by size](Assets/space-surfer-macos-disk-usage-treemap.jpg)
+![Space Surfer for macOS showing the Studio Library treemap, a file type breakdown, and folders ranked by size](Assets/space-surfer-macos-disk-usage-treemap-v0.2.0.jpg)
 
 *Disk usage for the Studio Library sample folder.*
 
@@ -71,7 +71,7 @@ Click a file tile to select it and show its path. **Show in Finder** reveals the
 
 Switch between **Treemap** and **Sunburst** above the space map. The Sunburst’s inner ring shows the current folder’s largest items, and its outer ring shows children of the largest visible folders. Both views update during a scan. Click a folder sector to open it, or use the arrow in the center of the Sunburst to go up one level.
 
-![Space Surfer sunburst chart showing folder sizes and a ranked list of the largest files](Assets/space-surfer-macos-disk-usage-sunburst.jpg)
+![Space Surfer sunburst chart showing folder sizes and a ranked list of the largest files](Assets/space-surfer-macos-disk-usage-sunburst-v0.2.0.jpg)
 
 Use **Search filenames** beside scan status or press **⌘F** to find files and folders anywhere in the current scan. Search matches part of a name, ignores case, and adds matches as the scan discovers them. Click the clear button or press **Esc** to return to the file browser. Select a result and press **Space** to open or close macOS Quick Look. **Quick Look** is also available in the row and map tile context menus.
 
