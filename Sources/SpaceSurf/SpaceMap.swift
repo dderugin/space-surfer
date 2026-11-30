@@ -10,90 +10,100 @@ struct SpaceMap: View {
     let menu: (UInt32) -> ItemContextMenu
     @Environment(\.colorScheme) private var colorScheme
 
-    static let colors: [Color] = [
-        Color(red: 0.57, green: 0.77, blue: 0.68),
-        Color(red: 0.75, green: 0.84, blue: 0.60),
-        Color(red: 0.90, green: 0.77, blue: 0.51),
-        Color(red: 0.65, green: 0.77, blue: 0.84),
-        Color(red: 0.86, green: 0.69, blue: 0.60),
-        Color(red: 0.77, green: 0.71, blue: 0.85),
-    ]
-
     var body: some View {
-        let items = ids.map(snapshot.item)
-        let total = items.reduce(0.0) { $0 + Double($1.allocated) }
-        let placeholderWeight = max(1, total / 50)
-        let entries = items.enumerated().compactMap { position, item -> MapEntry? in
-            guard item.allocated > 0 || isScanning else { return nil }
-            return MapEntry(id: item.id, allocated: item.allocated,
-                            weight: item.allocated == 0 ? placeholderWeight : Double(item.allocated),
-                            color: Self.colors[position % Self.colors.count])
-        }
+        let entries = mapEntries(ids.map(snapshot.item), isScanning: isScanning)
         if entries.isEmpty {
             Text(isScanning ? "Waiting for items…" : "No allocated file space in this folder.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            GeometryReader { geometry in
-                let bounds = CGRect(origin: .zero, size: geometry.size)
-                let highlighted = Set(selected.compactMap { id in
-                    let trail = snapshot.trail(to: id)
-                    return trail.drop(while: { !ids.contains($0) }).first
-                })
-                ForEach(layoutTreemap(entries[...], in: bounds), id: \.entry.id) { tile in
-                    tileView(tile, highlighted: highlighted.contains(tile.entry.id))
+            let visibleIDs = Set(ids)
+            let highlighted = Set(selected.compactMap { id in
+                snapshot.trail(to: id).first(where: visibleIDs.contains)
+            })
+            let scheme = colorScheme
+            let chart = ZStack {
+                SpaceMapDrawing { size in
+                    layoutTreemap(entries[...], in: CGRect(origin: .zero, size: size)).map { tile in
+                        let frame = tile.drawingFrame
+                        return MapMark(path: TileOutline().path(in: frame),
+                                       bounds: frame, color: tile.entry.fill(in: scheme),
+                                       isSelected: highlighted.contains(tile.entry.id))
+                    }
                 }
+                MapOverlayLayout(frames: { bounds in
+                    layoutTreemap(entries[...], in: bounds).map(\.drawingFrame)
+                }) {
+                    ForEach(entries, id: \.id, content: tileView)
+                }
+            }
+            MapHoverDetails(snapshot: snapshot, entries: entries, isScanning: isScanning, chart: chart) { point, bounds in
+                layoutTreemap(entries[...], in: bounds).first { $0.drawingFrame.contains(point) }?.entry.id
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Storage treemap")
         }
     }
 
-    private func tileView(_ tile: MapTile, highlighted: Bool) -> some View {
-        let inset = min(2, tile.frame.width / 6, tile.frame.height / 6)
-        let frame = tile.frame.insetBy(dx: inset, dy: inset)
-        let name = snapshot.name(tile.entry.id)
-        let allocation = isScanning && tile.entry.allocated == 0 && snapshot.item(tile.entry.id).kind == .folder
-            ? "Size pending" : Design.size(tile.entry.allocated)
-        let cornerRadius = min(8, frame.width / 4, frame.height / 4)
-        let shape = RoundedRectangle(cornerRadius: cornerRadius)
-        let fill = colorScheme == .dark ? tile.entry.color.opacity(0.35) : tile.entry.color
+    private func tileView(_ entry: MapEntry) -> some View {
+        let name = snapshot.name(entry.id)
+        let allocation = entry.allocationLabel(isScanning: isScanning)
         return Button {
-            activate(tile.entry.id)
+            activate(entry.id)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                if frame.width >= 70 && frame.height >= 42 {
-                    Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    Text(allocation).font(.caption).lineLimit(1).monospacedDigit()
+            GeometryReader { geometry in
+                let size = geometry.size
+                VStack(alignment: .leading, spacing: 3) {
+                    if size.width >= 105 && size.height >= 86 {
+                        Image(systemName: icon(for: entry.kind))
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Spacer(minLength: 0)
+                    }
+                    if size.width >= 52 && size.height >= 25 {
+                        Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    }
+                    if size.width >= 70 && size.height >= 45 {
+                        Text(allocation).font(.caption).lineLimit(1).monospacedDigit()
+                    }
                 }
+                .padding(min(12, size.width / 9, size.height / 9))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
-            .padding(min(9, frame.width / 7, frame.height / 7))
-            .frame(width: frame.width, height: frame.height, alignment: .bottomLeading)
-            .foregroundStyle(colorScheme == .dark ? Color.white : Color(red: 0.12, green: 0.17, blue: 0.16))
-            .background(fill, in: shape)
-            .overlay { if highlighted { shape.strokeBorder(Design.accent, lineWidth: 2) } }
-            .contentShape(shape)
+            .foregroundStyle(.primary)
         }
-        .buttonStyle(.plain)
-        .itemContextMenu(menu(tile.entry.id), cornerRadius: cornerRadius)
+        .buttonStyle(MapButtonStyle(outline: TileOutline()))
+        .itemContextMenu(menu(entry.id), cornerRadius: 8)
         .accessibilityLabel("\(name), \(allocation)")
-        .accessibilityHint(snapshot.item(tile.entry.id).kind == .folder ? "Focus folder" : "Select file")
-        .help("\(name) · \(allocation)")
-        .position(x: frame.midX, y: frame.midY)
+        .accessibilityHint(entry.kind == .folder ? "Focus folder" : "Select file")
     }
 }
 
-struct MapEntry {
+struct MapEntry: Sendable {
     let id: UInt32
     let allocated: UInt64
     let weight: Double
     let color: Color
+    var kind: ItemKind = .other
+    var category: FileCategory? = nil
 }
 
 struct MapTile {
     let entry: MapEntry
     let frame: CGRect
+
+    var drawingFrame: CGRect {
+        let inset = min(2, frame.width / 6, frame.height / 6)
+        return frame.insetBy(dx: inset, dy: inset)
+    }
+}
+
+private struct TileOutline: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(roundedRect: rect, cornerRadius: min(8, rect.width / 4, rect.height / 4))
+    }
 }
 
 func layoutTreemap(_ entries: ArraySlice<MapEntry>, in frame: CGRect) -> [MapTile] {

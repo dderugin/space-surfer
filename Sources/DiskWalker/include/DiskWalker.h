@@ -34,12 +34,51 @@ typedef struct {
     uint8_t flags;
 } SSItem;
 
+typedef enum : uint8_t {
+    SSNoFileCategory,
+    SSImageFile,
+    SSVideoFile,
+    SSAudioFile,
+    SSDocumentFile,
+    SSArchiveFile,
+    SSCodeFile,
+    SSOtherFile,
+    SSFileCategoryCount,
+} SSFileCategory;
+
+typedef struct {
+    uint64_t allocated;
+    uint32_t count;
+} SSFileTypeTotal;
+
 static const uint32_t SSNoItem = UINT32_MAX;
 
 typedef struct {
     uint64_t visited;
     uint64_t skipped;
 } SSProgress;
+
+typedef enum : uint8_t {
+    SSPermissionDenied,
+    SSRequiresDownload,
+    SSOtherVolume,
+    SSAlreadyIncluded,
+    SSItemUnavailable,
+    SSReadError,
+} SSSkipReason;
+
+typedef struct {
+    uint32_t folder;
+    SSSkipReason reason;
+    bool partial;
+} SSSkip;
+
+enum { SSSkipDetailLimit = 16384 };
+typedef struct {
+    size_t count;
+    uint64_t omitted;
+    bool permission_denied;
+} SSSkipReport;
 
 SSControl *ss_control_create(void);
 void ss_control_destroy(SSControl *control);
@@ -55,8 +94,22 @@ int ss_scan_walk(SSScan *scan, const char *path, SSControl *control, bool use_bu
 // One worker runs the serial traversal. Larger counts are capped at SSMaxWorkerCount.
 int ss_scan_walk_with_workers(SSScan *scan, const char *path, SSControl *control,
                               bool use_bulk, unsigned int worker_count);
+// Scan an already verified directory using the original scan's volume boundaries.
+int ss_scan_walk_folder(SSScan *scan, SSScan *original, int fd, SSControl *control);
+int ss_replace_folder(SSScan *scan, uint32_t folder, SSScan *replacement, const SSControl *control);
 void ss_scan_destroy(SSScan *scan);
 SSItem ss_item(SSScan *scan, uint32_t id);
+bool ss_item_modified(SSScan *scan, uint32_t id, int64_t *seconds);
+SSSkipReport ss_copy_skips(SSScan *scan, SSSkip *output, size_t capacity);
+// Visits a folder and its descendant folders, parent before child. The
+// callback must copy names it keeps and must not call back into the scan.
+typedef void (*SSFolderVisitor)(void *context, uint32_t id, uint32_t parent, const char *name,
+                                size_t name_length, uint64_t allocated);
+bool ss_visit_folders(SSScan *scan, uint32_t folder, SSFolderVisitor visitor, void *context, const SSControl *control);
+SSFileCategory ss_file_category(SSItem item);
+// Writes one total per category for regular files under the folder.
+void ss_file_type_totals(SSScan *scan, uint32_t folder, SSFileTypeTotal output[SSFileCategoryCount],
+                         const SSControl *control);
 size_t ss_copy_name(SSScan *scan, uint32_t id, char *output, size_t capacity);
 // Returns the required number of IDs and writes the root-to-item path if it fits.
 size_t ss_copy_trail(SSScan *scan, uint32_t id, uint32_t *output, size_t capacity);
@@ -75,9 +128,47 @@ typedef struct {
     bool complete;
 } SSSearchResult;
 
-// Find case-insensitive filename substrings in discovery order. Resume at next
+typedef enum : uint8_t {
+    SSAnySearchKind,
+    SSSearchFiles,
+    SSSearchFolders,
+} SSSearchKind;
+
+typedef struct {
+    uint32_t folder; // SSNoItem searches the entire scan.
+    SSSearchKind kind;
+    SSFileCategory category; // SSNoFileCategory matches all categories.
+    uint64_t minimum_file_size; // Allocated bytes. A positive minimum matches only files.
+    bool filter_by_modification;
+    int64_t modified_before; // Unix seconds. Only regular files older than this cutoff match.
+} SSSearchFilters;
+
+// Find case-insensitive filename substrings in discovery order. An empty query
+// matches any name. Resume at next
 // to search later discoveries, or to continue after filling the output page.
-SSSearchResult ss_search(SSScan *scan, const char *query, uint32_t start,
+SSSearchResult ss_search(SSScan *scan, const char *query, SSSearchFilters filters, uint32_t start,
                          uint32_t *output, size_t capacity, const SSControl *control);
+
+typedef enum : uint8_t {
+    SSAscendingSize,
+    SSDescendingSize,
+    SSAscendingModified,
+    SSDescendingModified,
+} SSSearchOrder;
+
+typedef struct {
+    uint64_t priority;
+    uint32_t id;
+} SSSortedMatch;
+
+typedef struct {
+    size_t count;
+    bool complete;
+} SSSortedSearchResult;
+
+// Searches all items indexed at the start of the request. The output buffer
+// holds only the requested prefix of matches, in the selected order.
+SSSortedSearchResult ss_search_sorted(SSScan *scan, const char *query, SSSearchFilters filters, SSSearchOrder order,
+                                      SSSortedMatch *output, size_t capacity, const SSControl *control);
 
 #endif

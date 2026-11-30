@@ -6,6 +6,10 @@ struct ScanSourcesSidebar: View {
     let favorites: [String]
     let addFavorite: @MainActor (URL) -> Void
     let removeFavorite: (String) -> Void
+    let savedScans: [SavedScan]
+    @Binding var showsSavedScans: Bool
+    let openSavedScan: (SavedScan) -> Void
+    let removeSavedScan: (SavedScan) -> Void
     @ViewState private var drives = [MountedDrive.startup]
     @ViewState private var mountRevision = 0
 
@@ -28,6 +32,16 @@ struct ScanSourcesSidebar: View {
                     .buttonStyle(.plain)
                     .disabled(!session.canStartScan)
             }
+            Section(isExpanded: $showsSavedScans) {
+                if savedScans.isEmpty {
+                    Text("No saved scans").foregroundStyle(.secondary)
+                }
+                ForEach(savedScans) { scan in
+                    savedScanRow(scan)
+                }
+            } header: {
+                Text("Saved Scans")
+            }
         }
         .listStyle(.sidebar)
         .accessibilityLabel("Scan sources")
@@ -40,6 +54,36 @@ struct ScanSourcesSidebar: View {
         .task(id: mountRevision) {
             let mounted = await Task.detached(priority: .utility) { MountedDrive.discover() }.value
             if !Task.isCancelled { drives = mounted }
+        }
+    }
+
+    private func savedScanRow(_ scan: SavedScan) -> some View {
+        Button {
+            openSavedScan(scan)
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Design.scanName(scan.url)).lineLimit(1)
+                    Text(scan.summary.savedAt.formatted(date: .abbreviated, time: .standard))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            } icon: {
+                Image(systemName: "doc.text")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(scan.summary.path)
+        .contextMenu {
+            Button("Compare Scans…") { openSavedScan(scan) }
+            Button("Scan Again") { session.scan(scan.url) }
+                .disabled(!session.canStartScan)
+            Divider()
+            Button("Remove Saved Scan…", role: .destructive) { removeSavedScan(scan) }
         }
     }
 

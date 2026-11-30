@@ -6,15 +6,27 @@ struct ItemContextMenu: View {
     let canRemove: Bool
     let preview: () -> Void
     let info: () -> Void
+    let copyPath: () -> Void
     let addToFavorites: (() -> Void)?
+    let canRescan: Bool
+    let rescan: (() -> Void)?
+    let addToCleanup: (() -> Void)?
     let remove: (RemovalMethod) -> Void
 
     var body: some View {
         Section(title) {
             Button("Quick Look", action: preview)
             Button("Get Info", action: info)
+            Button("Copy Path", action: copyPath)
             if let addToFavorites {
                 Button("Add to Favorites", action: addToFavorites)
+            }
+            if let rescan {
+                Button("Rescan Folder", action: rescan)
+                    .disabled(!canRescan)
+            }
+            if let addToCleanup {
+                Button("Add to Cleanup Review", action: addToCleanup)
             }
             Divider()
             Button("Move to Trash") { remove(.trash) }
@@ -26,11 +38,16 @@ struct ItemContextMenu: View {
 }
 
 struct ItemRow: View {
+    static let sizeColumnWidth: CGFloat = 74
+    static let modificationColumnWidth: CGFloat = 96
+
     let snapshot: ScanSnapshot
     let id: UInt32
     var parent: String?
     var depth = 0
     var expanded: Bool?
+    var showsModified = false
+    var alignsSearchColumns = false
     let selected: Bool
     let menu: ItemContextMenu
     let action: () -> Void
@@ -39,6 +56,7 @@ struct ItemRow: View {
         let item = snapshot.item(id)
         let name = snapshot.name(id)
         let size = Design.size(item.allocated)
+        let modified = showsModified ? snapshot.modificationDate(for: id) : nil
         Button(action: action) {
             HStack(spacing: 7) {
                 if let expanded {
@@ -62,13 +80,23 @@ struct ItemRow: View {
                             .truncationMode(.head)
                     }
                 }
+                if alignsSearchColumns && item.kind == .folder {
+                    folderChevron
+                }
                 Spacer(minLength: 3)
                 Text(size).monospacedDigit().fixedSize()
-                if item.kind == .folder && expanded == nil {
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
+                    .frame(width: alignsSearchColumns ? Self.sizeColumnWidth : nil, alignment: .trailing)
+                if !alignsSearchColumns && item.kind == .folder && expanded == nil {
+                    folderChevron
+                }
+                if showsModified {
+                    Text(modified?.formatted(.dateTime.year().month(.abbreviated).day()) ?? "—")
+                        .font(.caption)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(width: Self.modificationColumnWidth, alignment: .trailing)
                 }
             }
             .padding(.vertical, 6)
@@ -80,10 +108,18 @@ struct ItemRow: View {
         }
         .buttonStyle(.plain)
         .itemContextMenu(menu, cornerRadius: 5)
-        .accessibilityLabel("\(name), \(size)")
+        .accessibilityLabel(modified.map { "\(name), \(size), last modified \($0.formatted(date: .long, time: .omitted))" }
+                            ?? "\(name), \(size)")
         .accessibilityValue(expanded.map { $0 ? "Expanded" : "Collapsed" } ?? (selected ? "Selected" : ""))
         .help(parent.map { "\($0) › \(name)" } ?? name)
         Divider().padding(.leading, 6 + CGFloat(min(depth, 8)) * 14)
+    }
+
+    private var folderChevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
     }
 }
 

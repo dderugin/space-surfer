@@ -26,6 +26,57 @@ public struct RemovalError: LocalizedError, Sendable {
 }
 
 extension ScanSnapshot {
+    public func rescanFolder(_ id: UInt32) async throws {
+        let control = try ScanControl()
+        try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                guard self.containsItem(id), self.item(id).kind == .folder else {
+                    throw RemovalError("Choose a folder in the current scan.")
+                }
+                try self.withScanAccess {
+                    let base = self.url.resolvingSymlinksInPath()
+                    let replacement = try ScanSnapshot(self.itemURL(id, base: base), control: control)
+                    try self.withRefreshDirectory(of: id, base: base) {
+                        try replacement.walkFolder($0, from: self, control: control)
+                    }
+                    // Verify the same path still names this folder before publishing results.
+                    try self.withRefreshDirectory(of: id, base: base) { _ in
+                        try self.replaceFolder(id, with: replacement, control: control)
+                    }
+                }
+            }.value
+        } onCancel: {
+            control.cancel()
+        }
+    }
+
+    private func withRefreshDirectory<T>(of id: UInt32, base: URL, action: (Int32) throws -> T) throws -> T {
+        let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+        if id == Self.root {
+            let descriptor = base.withUnsafeFileSystemRepresentation { $0.map { open($0, flags) } ?? -1 }
+            guard descriptor >= 0 else { throw posixFailure() }
+            defer { close(descriptor) }
+            guard matchesRoot(descriptor) else { throw RemovalError("The scan location has changed. Start a new scan.") }
+            return try action(descriptor)
+        }
+        return try withParentDirectory(of: id, base: base) { parent, name in
+            let descriptor = openat(parent, name, flags)
+            guard descriptor >= 0 else {
+                if [ENOENT, ENOTDIR, ELOOP].contains(errno) {
+                    throw RemovalError("This folder has moved or changed. Rescan its parent folder.")
+                }
+                throw posixFailure()
+            }
+            defer { close(descriptor) }
+            var attributes = stat()
+            guard fstat(descriptor, &attributes) == 0 else { throw posixFailure() }
+            guard matchesItem(id, &attributes) else {
+                throw RemovalError("This folder has changed. Rescan its parent folder.")
+            }
+            return try action(descriptor)
+        }
+    }
+
     public func prepareRemoval(of id: UInt32) throws -> RemovalTarget {
         guard containsItem(id) else { throw RemovalError("The item is outside the current scan.") }
         let item = item(id)
@@ -88,7 +139,7 @@ extension ScanSnapshot {
         defer { close(parent) }
         // A scan path can be reused by a different directory or mounted drive.
         guard matchesRoot(parent) else {
-            throw RemovalError("The scanned folder has changed. Scan it again before removing items.")
+            throw RemovalError("The scan location has changed. Start a new scan.")
         }
         for component in trail(to: id).dropFirst().dropLast() {
             let child = withName(component) { openat(parent, $0.baseAddress!, flags) }
@@ -98,7 +149,7 @@ extension ScanSnapshot {
             var attributes = stat()
             guard fstat(child, &attributes) == 0 else { throw posixFailure() }
             guard matchesItem(component, &attributes) else {
-                throw RemovalError("A folder containing the selected item has changed. Scan the folder again.")
+                throw RemovalError("A folder in this path has changed. Rescan its parent folder.")
             }
         }
         return try withName(id) { try action(parent, $0.baseAddress!) }

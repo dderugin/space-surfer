@@ -10,6 +10,13 @@ struct ResultsView: View {
     let canRemove: Bool
     let removalChange: RemovalChange?
     let removeItem: (Set<UInt32>, RemovalMethod) -> Void
+    let folderRefresh: UUID?
+    let rescanFolder: (UInt32) -> Void
+    let cleanupCount: Int
+    let addToCleanup: (Set<UInt32>) -> Void
+    let showCleanup: () -> Void
+    let canCompare: Bool
+    let compareFolder: (UInt32) -> Void
     let favoritePaths: Set<String>
     let addFavorite: (URL) -> Void
     @Binding var searchText: String
@@ -18,6 +25,7 @@ struct ResultsView: View {
     @ViewState private var selected: Set<UInt32> = []
     @ViewState private var infoError: String?
     @ViewState private var mode = FileView.contents
+    @ViewState private var searchControls = SearchControls()
     @AppStorage("spaceMapMode") private var mapMode = SpaceMapMode.treemap
     @ViewState private var previewItem: URL?
     @ViewState private var previewItems: [URL] = []
@@ -29,16 +37,17 @@ struct ResultsView: View {
     var body: some View {
         let canRemoveSelection = canRemove && isRemovable(selected)
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let change = folderRefresh ?? removalChange?.id
         return VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(.horizontal, 22)
                 .padding(.vertical, 16)
             FolderPanels(snapshot: snapshot, folder: folder, revision: revision, isScanning: isScanning,
                          selected: $selected, mode: $mode, mapMode: $mapMode,
-                         query: query, removal: removalChange?.id, selectMatch: selectMatch,
+                         query: query, searchControls: $searchControls, removal: change, selectMatch: selectMatch,
                          navigate: navigate, clearFolder: clearFolder, openParent: openParent,
                          menu: { menu(for: $0, canRemoveSelection: canRemoveSelection) })
-                .id(PanelIdentity(folder: folder, removal: removalChange?.id))
+                .id(change)
                 .padding(.horizontal, 14)
             Divider()
             inspector
@@ -55,6 +64,8 @@ struct ResultsView: View {
             if !searchText.isEmpty || searchFocused {
                 searchText = ""
                 searchFocused = false
+            } else if searchControls.filters(in: folder) != FilenameFilters() {
+                searchControls = SearchControls()
             } else if folder != ScanSnapshot.root {
                 clearFolder()
             } else {
@@ -65,6 +76,13 @@ struct ResultsView: View {
             guard let change else { return }
             if let parent = snapshot.trail(to: folder).compactMap({ change.removed[$0] }).first { folder = parent }
             selected = selected.filter { id in snapshot.trail(to: id).allSatisfy { change.removed[$0] == nil } }
+        }
+        .onChange(of: folderRefresh) { _, change in
+            guard change != nil else { return }
+            if !snapshot.containsItem(folder) {
+                folder = snapshot.trail(to: folder).last(where: snapshot.containsItem) ?? ScanSnapshot.root
+            }
+            selected = selected.filter(snapshot.containsItem)
         }
         .alert("Couldn’t open Finder Info", isPresented: Binding(
             get: { infoError != nil }, set: { if !$0 { infoError = nil } }
@@ -101,6 +119,12 @@ struct ResultsView: View {
                     .font(.system(size: 33, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .contextMenu {
+                        Button("Rescan Folder") { rescanFolder(folder) }
+                            .disabled(!canRemove)
+                        Button("Compare Baseline File…") { compareFolder(folder) }
+                            .disabled(!canCompare)
+                    }
                 Text("\(item.descendants.formatted()) items")
                     .foregroundStyle(.secondary)
             }
@@ -132,6 +156,9 @@ struct ResultsView: View {
                 .help(selected.count > 1 ? "Selected files and folders" : path)
                 .textSelection(.enabled)
             Spacer()
+            Button(cleanupCount == 0 ? "Cleanup Review" : "Cleanup Review (\(cleanupCount.formatted()))",
+                   systemImage: "checklist", action: showCleanup)
+                .fixedSize()
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(targets.sorted().map(snapshot.url(for:))) }
             if isRemovable(targets) {
                 Menu("Remove", systemImage: "trash") {
@@ -156,10 +183,22 @@ struct ResultsView: View {
         let items: Set<UInt32> = isSelected ? selected : [id]
         let canRemoveItems = isSelected ? canRemoveSelection : canRemove && isRemovable(items)
         let title = items.count == 1 ? snapshot.name(id) : "\(items.count.formatted()) Selected Items"
+        let canAddToCleanup = items.contains { id in
+            let kind = snapshot.item(id).kind
+            return kind == .file || kind == .folder
+        }
         return ItemContextMenu(title: title, canRemove: canRemoveItems,
                                preview: { showPreview(items, startingAt: id) },
                                info: { infoError = FinderInfo.show(items.sorted().map(snapshot.url(for:))) },
+                               copyPath: {
+                                   let pasteboard = NSPasteboard.general
+                                   pasteboard.clearContents()
+                                   pasteboard.setString(snapshot.url(for: id).path, forType: .string)
+                               },
                                addToFavorites: items.count == 1 ? favoriteAction(for: id) : nil,
+                               canRescan: canRemove,
+                               rescan: items.count == 1 && snapshot.item(id).kind == .folder ? { rescanFolder(id) } : nil,
+                               addToCleanup: canAddToCleanup ? { addToCleanup(items) } : nil,
                                remove: { removeItem(items, $0) })
     }
 
@@ -202,11 +241,6 @@ struct ResultsView: View {
     private func openParent() {
         if let parent = snapshot.item(folder).parent { openFolder(parent) }
     }
-}
-
-private struct PanelIdentity: Hashable {
-    let folder: UInt32
-    let removal: UUID?
 }
 
 @MainActor var isCommandClick: Bool { NSApp.currentEvent?.modifierFlags.contains(.command) == true }

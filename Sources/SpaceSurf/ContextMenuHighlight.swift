@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 extension View {
-    func itemContextMenu(_ menu: ItemContextMenu, cornerRadius: CGFloat) -> some View {
-        contextMenu { menu }
+    func itemContextMenu(_ menu: @autoclosure @escaping () -> ItemContextMenu, cornerRadius: CGFloat) -> some View {
+        contextMenu { menu() }
             .overlay { ContextMenuHighlight(menu: menu, cornerRadius: cornerRadius) }
     }
 }
@@ -11,19 +11,19 @@ extension View {
 /// Handles pointer context menus without sending a click to the underlying button.
 /// SwiftUI still provides the context menu for keyboard and accessibility use.
 private struct ContextMenuHighlight: NSViewRepresentable {
-    let menu: ItemContextMenu
+    let menu: () -> ItemContextMenu
     let cornerRadius: CGFloat
 
     func makeNSView(context: Context) -> MenuTargetView { MenuTargetView() }
 
     func updateNSView(_ view: MenuTargetView, context: Context) {
-        view.actions = menu
+        view.makeActions = menu
         view.layer?.cornerRadius = cornerRadius
     }
 }
 
 private final class MenuTargetView: NSView, NSMenuDelegate {
-    var actions: ItemContextMenu?
+    var makeActions: (() -> ItemContextMenu)?
 
     init() {
         super.init(frame: .zero)
@@ -44,15 +44,22 @@ private final class MenuTargetView: NSView, NSMenuDelegate {
     override func mouseDown(with event: NSEvent) { openMenu(for: event) }
 
     private func openMenu(for event: NSEvent) {
-        guard let actions else { return }
+        guard let actions = makeActions?() else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
         menu.addItem(.sectionHeader(title: actions.title))
         menu.addItem(ClosureMenuItem("Quick Look", action: actions.preview))
         menu.addItem(ClosureMenuItem("Get Info", action: actions.info))
+        menu.addItem(ClosureMenuItem("Copy Path", action: actions.copyPath))
         if let addToFavorites = actions.addToFavorites {
             menu.addItem(ClosureMenuItem("Add to Favorites", action: addToFavorites))
+        }
+        if let rescan = actions.rescan {
+            menu.addItem(ClosureMenuItem("Rescan Folder", enabled: actions.canRescan, action: rescan))
+        }
+        if let addToCleanup = actions.addToCleanup {
+            menu.addItem(ClosureMenuItem("Add to Cleanup Review", action: addToCleanup))
         }
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("Move to Trash", enabled: actions.canRemove) { actions.remove(.trash) })

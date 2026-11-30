@@ -56,7 +56,7 @@ enum {
     buffer_size = 64 * 1024,
     batch_capacity = buffer_size / (sizeof(uint32_t) + sizeof(attribute_set_t)),
     posix_batch_capacity = 128,
-    bulk_identity_attributes = ATTR_CMN_DEVID | ATTR_CMN_CRTIME | ATTR_CMN_FILEID,
+    bulk_identity_attributes = ATTR_CMN_DEVID | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_FILEID,
     bulk_file_attributes = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
 };
 static const int directory_flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
@@ -118,6 +118,21 @@ static bool walk_stopped(const WalkContext *context) {
 static bool record_visit(Walker *walker) {
     if ((++walker->progress.visited & 1023) != 0) return true;
     return !walk_stopped(walker->context);
+}
+
+static SSSkipReason skip_reason(int error) {
+    switch (error) {
+        case EACCES: case EPERM: return SSPermissionDenied;
+        // macOS returns EDEADLK when the scan's I/O policy prevents materialization.
+        case EDEADLK: return SSRequiresDownload;
+        case ENOENT: case ENOTDIR: case ESTALE: case ELOOP: return SSItemUnavailable;
+        default: return SSReadError;
+    }
+}
+
+static void record_skip(Walker *walker, uint32_t folder, SSSkipReason reason, bool partial) {
+    ss_index_record_skip(walker->context->scan, (SSSkip){.folder = folder, .reason = reason, .partial = partial});
+    walker->progress.skipped++;
 }
 
 static bool fatal_error(int error) {
@@ -209,6 +224,7 @@ static bool read_stat(int fd, SSEntry *entry) {
     entry->identity = (SSFileIdentity){
         .inode = attributes.st_ino,
         .birth_seconds = attributes.st_birthtimespec.tv_sec,
+        .modified_seconds = attributes.st_mtimespec.tv_sec,
         .birth_nanoseconds = (int32_t)attributes.st_birthtimespec.tv_nsec,
         .device = attributes.st_dev,
     };
@@ -240,7 +256,7 @@ static DIR *open_directory_stream(int fd) {
 }
 
 // A short batch with no error means readdir reached the end of the stream.
-static int fill_posix_batch(Walker *walker, int fd, DIR *directory, PosixBatch *batch) {
+static int fill_posix_batch(Walker *walker, int fd, DIR *directory, uint32_t folder, PosixBatch *batch) {
     batch->count = 0;
     batch->has_hard_links = false;
     while (batch->count < posix_batch_capacity) {
@@ -251,7 +267,7 @@ static int fill_posix_batch(Walker *walker, int fd, DIR *directory, PosixBatch *
         if (!record_visit(walker)) return ECANCELED;
         SSEntry entry = {.name = item->d_name, .name_length = item->d_namlen};
         if (!read_stat(fd, &entry)) {
-            walker->progress.skipped++;
+            record_skip(walker, folder, skip_reason(errno), true);
             continue;
         }
         // readdir owns d_name and can overwrite it on the next call.
@@ -274,7 +290,7 @@ static int read_posix(Walker *walker, int fd, uint32_t folder) {
             error = ECANCELED;
             break;
         }
-        error = fill_posix_batch(walker, fd, directory, &batch);
+        error = fill_posix_batch(walker, fd, directory, folder, &batch);
         if (!fatal_error(error) && batch.count) {
             int commit_error = commit_entries(walker, folder, batch.entries,
                                               batch.count, batch.has_hard_links);
@@ -328,10 +344,12 @@ static BulkEntryResult decode_bulk_attributes(int fd, const unsigned char *field
     dev_t device;
     fsobj_type_t type = VNON;
     struct timespec birth;
+    struct timespec modified;
     uint64_t inode;
     if (!read_field(&field, end, &device, sizeof(device)) ||
         ((returned.commonattr & ATTR_CMN_OBJTYPE) && !read_field(&field, end, &type, sizeof(type))) ||
-        !read_field(&field, end, &birth, sizeof(birth)) || !read_field(&field, end, &inode, sizeof(inode))) {
+        !read_field(&field, end, &birth, sizeof(birth)) || !read_field(&field, end, &modified, sizeof(modified)) ||
+        !read_field(&field, end, &inode, sizeof(inode))) {
         return bulk_entry_invalid;
     }
     if (!inode || type == VNON || (type == VREG && (returned.fileattr & bulk_file_attributes) != bulk_file_attributes)) {
@@ -340,6 +358,7 @@ static BulkEntryResult decode_bulk_attributes(int fd, const unsigned char *field
     entry->identity = (SSFileIdentity){
         .inode = inode,
         .birth_seconds = birth.tv_sec,
+        .modified_seconds = modified.tv_sec,
         .birth_nanoseconds = (int32_t)birth.tv_nsec,
         .device = device,
     };
@@ -357,7 +376,8 @@ static BulkEntryResult decode_bulk_attributes(int fd, const unsigned char *field
     return bulk_entry_ready;
 }
 
-static BulkEntryResult decode_bulk_entry(int fd, const unsigned char *start, uint32_t length, SSEntry *entry) {
+static BulkEntryResult decode_bulk_entry(int fd, const unsigned char *start, uint32_t length,
+                                         SSEntry *entry, int *skip_error) {
     // Decode only returned attributes. read_field uses memcpy for Darwin's
     // 4-byte alignment, which can leave 64-bit fields unaligned.
     const unsigned char *field = start + sizeof(length);
@@ -367,12 +387,17 @@ static BulkEntryResult decode_bulk_entry(int fd, const unsigned char *start, uin
     if (returned.commonattr & ATTR_CMN_ERROR) {
         uint32_t error;
         if (!read_field(&field, end, &error, sizeof(error))) return bulk_entry_invalid;
-        if (error) return bulk_entry_skipped;
+        if (error) {
+            *skip_error = (int)error;
+            return bulk_entry_skipped;
+        }
     }
     if (!(returned.commonattr & ATTR_CMN_NAME) || !decode_bulk_name(start, end, &field, entry)) {
         return bulk_entry_invalid;
     }
-    return decode_bulk_attributes(fd, field, end, returned, entry);
+    BulkEntryResult result = decode_bulk_attributes(fd, field, end, returned, entry);
+    if (result == bulk_entry_skipped) *skip_error = errno;
+    return result;
 }
 
 static int commit_bulk_batch(Walker *walker, int fd, uint32_t folder, int count) {
@@ -386,10 +411,11 @@ static int commit_bulk_batch(Walker *walker, int fd, uint32_t folder, int count)
         if (!record_visit(walker)) return ECANCELED;
 
         SSEntry *entry = &walker->batch[batch_count];
-        BulkEntryResult result = decode_bulk_entry(fd, record, length, entry);
+        int skip_error = 0;
+        BulkEntryResult result = decode_bulk_entry(fd, record, length, entry, &skip_error);
         if (result == bulk_entry_invalid) return EIO;
         if (result == bulk_entry_skipped) {
-            walker->progress.skipped++;
+            record_skip(walker, folder, skip_reason(skip_error), true);
             continue;
         }
         batch_count++;
@@ -431,21 +457,24 @@ static bool same_identity(struct stat a, struct stat b) {
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
-static bool can_traverse(const WalkContext *context, struct stat attributes) {
-    if (context->has_startup_data && same_identity(attributes, context->startup_data)) return false;
-    return attributes.st_dev == context->root.st_dev ||
-           (context->has_startup_data && attributes.st_dev == context->startup_data.st_dev);
-}
-
 static bool open_child_job(Walker *walker, int fd, uint32_t folder, DirectoryJob *job) {
+    WalkContext *context = walker->context;
     int child_fd = openat(fd, walker->child_name, directory_flags);
     struct stat attributes;
-    if (child_fd != -1 && fstat(child_fd, &attributes) == 0 && can_traverse(walker->context, attributes)) {
+    SSSkipReason reason;
+    if (child_fd == -1 || fstat(child_fd, &attributes) == -1) {
+        reason = skip_reason(errno);
+    } else if (context->has_startup_data && same_identity(attributes, context->startup_data)) {
+        reason = SSAlreadyIncluded;
+    } else if (attributes.st_dev != context->root.st_dev &&
+               (!context->has_startup_data || attributes.st_dev != context->startup_data.st_dev)) {
+        reason = SSOtherVolume;
+    } else {
         *job = (DirectoryJob){.fd = child_fd, .folder = folder};
         return true;
     }
     if (child_fd != -1) close(child_fd);
-    walker->progress.skipped++;
+    record_skip(walker, folder, reason, false);
     return false;
 }
 
@@ -475,8 +504,12 @@ static int walk_folder(Walker *walker, DirectoryJob job) {
     int error = walker->context->use_bulk
         ? read_bulk(walker, job.fd, job.folder)
         : read_posix(walker, job.fd, job.folder);
-    if (error && (job.folder == 0 || fatal_error(error))) return error;
-    if (error) walker->progress.skipped++;
+    if (fatal_error(error)) return error;
+    if (error) {
+        bool partial = ss_item(walker->context->scan, job.folder).first_child != SSNoItem;
+        record_skip(walker, job.folder, skip_reason(error), partial);
+        if (job.folder == 0) return error;
+    }
     return walk_children(walker, job);
 }
 
@@ -560,27 +593,55 @@ static int walk_from_root(WalkContext *context, int fd, unsigned worker_count) {
     return error;
 }
 
+static int walk_open_folder(WalkContext *context, int fd, unsigned worker_count) {
+    unsigned limit = worker_count == 0 ? 1 : worker_count > SSMaxWorkerCount ? SSMaxWorkerCount : worker_count;
+    int error = pthread_mutex_init(&context->links.lock, NULL);
+    if (!error) {
+        error = walk_from_root(context, fd, limit);
+        pthread_mutex_destroy(&context->links.lock);
+    }
+    free(context->links.entries);
+    return error;
+}
+
 static int walk_scan(SSScan *scan, const char *path, SSControl *control, bool use_bulk, unsigned worker_count) {
     if (ss_is_cancelled(control)) return ECANCELED;
     int fd = open(path, directory_flags);
     if (fd == -1) return errno;
     WalkContext context = {.scan = scan, .control = control, .use_bulk = use_bulk};
+    int error = 0;
     if (fstat(fd, &context.root) == -1) {
-        int error = errno;
-        close(fd);
-        return error;
-    }
-    ss_index_set_root(scan, &context.root);
-    configure_startup_data(&context, path);
-
-    unsigned limit = worker_count == 0 ? 1 : worker_count > SSMaxWorkerCount ? SSMaxWorkerCount : worker_count;
-    int error = pthread_mutex_init(&context.links.lock, NULL);
-    if (!error) {
-        error = walk_from_root(&context, fd, limit);
-        pthread_mutex_destroy(&context.links.lock);
+        error = errno;
+    } else {
+        ss_index_set_root(scan, &context.root);
+        configure_startup_data(&context, path);
+        scan->startup_data = context.startup_data;
+        scan->has_startup_data = context.has_startup_data;
+        error = walk_open_folder(&context, fd, worker_count);
     }
     close(fd);
-    free(context.links.entries);
+    return error;
+}
+
+int ss_scan_walk_folder(SSScan *scan, SSScan *original, int fd, SSControl *control) {
+    if (!atomic_load_explicit(&original->finished, memory_order_acquire) ||
+        atomic_exchange_explicit(&scan->started, true, memory_order_relaxed)) return EINVAL;
+    if (ss_is_cancelled(control)) return ECANCELED;
+    struct stat attributes;
+    if (fstat(fd, &attributes) == -1) return errno;
+    WalkContext context = {.scan = scan, .control = control, .use_bulk = true,
+                           .root = original->root_attributes, .startup_data = original->startup_data,
+                           .has_startup_data = original->has_startup_data};
+    if ((context.has_startup_data && same_identity(attributes, context.startup_data)) ||
+        (attributes.st_dev != context.root.st_dev &&
+         (!context.has_startup_data || attributes.st_dev != context.startup_data.st_dev))) return EXDEV;
+    ss_index_set_root(scan, &attributes);
+    int previous = disable_materialization();
+    int error = walk_open_folder(&context, fd, SSDefaultWorkerCount);
+    restore_materialization(previous);
+    error = !error && ss_is_cancelled(control) ? ECANCELED : error;
+    scan->walk_succeeded = error == 0;
+    atomic_store_explicit(&scan->finished, true, memory_order_release);
     return error;
 }
 
@@ -590,8 +651,11 @@ int ss_scan_walk_with_workers(SSScan *scan, const char *path, SSControl *control
     int previous = disable_materialization();
     int error = walk_scan(scan, path, control, use_bulk, worker_count);
     restore_materialization(previous);
+    if (!error) error = ss_index_finalize_hard_links(scan, control);
+    error = !error && ss_is_cancelled(control) ? ECANCELED : error;
+    scan->walk_succeeded = error == 0;
     atomic_store_explicit(&scan->finished, true, memory_order_release);
-    return !error && ss_is_cancelled(control) ? ECANCELED : error;
+    return error;
 }
 
 int ss_scan_walk(SSScan *scan, const char *path, SSControl *control, bool use_bulk) {

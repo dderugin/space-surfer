@@ -3,8 +3,20 @@ set -euo pipefail
 
 project=$(cd "$(dirname "$0")/.." && pwd)
 cd "$project"
-swift build -c release --product SpaceSurf "$@"
-bin=$(swift build -c release --show-bin-path "$@")
+
+build_product() {
+  swift build -c release --product SpaceSurf "$@" >&2 || return
+  swift build -c release --show-bin-path "$@"
+}
+
+intel_bin=
+if [[ ${1:-} == --universal ]]; then
+  shift
+  bin=$(build_product "$@" --triple arm64-apple-macosx14.0)
+  intel_bin=$(build_product "$@" --triple x86_64-apple-macosx14.0)
+else
+  bin=$(build_product "$@")
+fi
 dist="$project/dist"
 app="$dist/Space Surfer.app"
 mkdir -p "$dist"
@@ -12,9 +24,17 @@ stage=$(mktemp -d "$dist/.space-surfer.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 bundle="$stage/Space Surfer.app"
 
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-cp "$bin/SpaceSurf" "$bundle/Contents/MacOS/SpaceSurf"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/Frameworks"
+if [[ -n $intel_bin ]]; then
+  xcrun lipo -create "$bin/SpaceSurf" "$intel_bin/SpaceSurf" -output "$bundle/Contents/MacOS/SpaceSurf"
+else
+  cp "$bin/SpaceSurf" "$bundle/Contents/MacOS/SpaceSurf"
+fi
+# Mach-O debug symbols can contain absolute source and object file paths.
+xcrun strip -S "$bundle/Contents/MacOS/SpaceSurf"
+ditto "$bin/Sparkle.framework" "$bundle/Contents/Frameworks/Sparkle.framework"
 cp Assets/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
+cp Assets/Sparkle-LICENSE.txt "$bundle/Contents/Resources/Sparkle-LICENSE.txt"
 cp LICENSE "$bundle/Contents/Resources/LICENSE"
 
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
@@ -29,18 +49,25 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key><string>Space Surfer</string>
   <key>CFBundleIconFile</key><string>AppIcon.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAppleEventsUsageDescription</key><string>Space Surfer asks Finder to open its standard Get Info windows for selected files and folders.</string>
   <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Dmitrij Derjugin</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>SUFeedURL</key><string>https://github.com/dderugin/space-surfer/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>UudD4a8xVU1FV0JwEtMVdaopwiFZ4ASWbkTHkv6tCA8=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><true/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
 </dict>
 </plist>
 PLIST
 
 codesign --force --sign - "$bundle"
-codesign --verify --strict "$bundle"
+codesign --verify --all-architectures --deep --strict "$bundle"
 
 # Publish only a complete signed bundle. Swapping directory entries preserves
 # the executable open by a running instance and keeps the installed path valid.

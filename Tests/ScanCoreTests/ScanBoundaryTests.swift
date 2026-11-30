@@ -213,6 +213,13 @@ func unreadableFoldersAreSkippedWithoutLosingReadableSiblings(useBulk: Bool) asy
 
     let snapshot = try ScanSnapshot.scan(root, control: ScanControl(), useBulk: useBulk)
     #expect(snapshot.progress.skipped > 0)
+    let coverage = snapshot.scanCoverage()
+    #expect(coverage.hasPermissionDenial)
+    #expect(coverage.omitted == 0)
+    let denied = try #require(coverage.findings.first { $0.id.reason == .permissionDenied })
+    #expect(denied.path == blocked.path)
+    #expect(!denied.id.partial)
+    #expect(UInt64(coverage.findings.reduce(0) { $0 + $1.count }) == snapshot.progress.skipped)
     let contents = try await snapshot.ranked(in: ScanSnapshot.root, mode: .contents, limit: 10)
     let pipeID = try #require(contents.ids.first { snapshot.name($0) == "Pipe" })
     #expect(snapshot.item(pipeID).kind == .other)
