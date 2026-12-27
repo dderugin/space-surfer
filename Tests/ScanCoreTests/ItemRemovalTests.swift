@@ -159,6 +159,7 @@ func preparationRejectsReplacementsSinceTheScan(useBulk: Bool) async throws {
     let target = try snapshot.prepareRemoval(of: #require(ranked.ids.first))
 
     #expect(try !snapshot.remove(target, using: .permanent))
+    #expect(!snapshot.containsItem(target.id))
     let refreshed = try ScanSnapshot.scan(root, control: ScanControl())
     #expect(refreshed.item(ScanSnapshot.root).descendants == 1)
     #expect(refreshed.item(ScanSnapshot.root).allocated == snapshot.item(ScanSnapshot.root).allocated)
@@ -182,6 +183,7 @@ func preparationRejectsReplacementsSinceTheScan(useBulk: Bool) async throws {
     let item = try snapshot.prepareRemoval(of: #require(ranked.ids.first))
 
     #expect(try !snapshot.remove(item, using: .permanent))
+    #expect(!snapshot.containsItem(item.id))
     #expect(!files.fileExists(atPath: folder.path(percentEncoded: false)))
     #expect(try Data(contentsOf: outside) == payload)
     let refreshed = try ScanSnapshot.scan(root, control: ScanControl())

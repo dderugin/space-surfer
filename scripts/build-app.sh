@@ -49,8 +49,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key><string>Space Surfer</string>
   <key>CFBundleIconFile</key><string>AppIcon.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAppleEventsUsageDescription</key><string>Space Surfer asks Finder to open its standard Get Info windows for selected files and folders.</string>
   <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Dmitrij Derjugin</string>

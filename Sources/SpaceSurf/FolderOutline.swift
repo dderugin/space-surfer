@@ -13,13 +13,13 @@ struct OutlineRow: View {
 
     var body: some View {
         let isExpanded = expanded.contains(id)
-        ItemRow(snapshot: snapshot, id: id, depth: depth, expanded: isExpanded,
-                selected: selected.contains(id), menu: menu(id)) {
+        FinderNamedRow(row: ItemRow(snapshot: snapshot, id: id, depth: depth, expanded: isExpanded,
+                                    selected: selected.contains(id), menu: menu(id)) {
             if isCommandClick { toggleSelection(id, in: &selected); return }
             selected = [id]
             if isExpanded { expanded.remove(id) }
             else { expanded.insert(id) }
-        }
+        })
         if isExpanded {
             OutlineChildren(snapshot: snapshot, folder: id, depth: depth + 1, revision: revision,
                             isScanning: isScanning, selected: $selected, expanded: $expanded, menu: menu)

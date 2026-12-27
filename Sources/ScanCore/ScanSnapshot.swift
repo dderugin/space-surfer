@@ -119,6 +119,8 @@ public final class ScanControl: @unchecked Sendable {
 
     public func cancel() { ss_cancel(handle) }
 
+    var isCancelled: Bool { ss_is_cancelled(handle) }
+
     public var progress: ScanProgress {
         let progress = ss_progress(handle)
         return ScanProgress(visited: progress.visited, skipped: progress.skipped)
@@ -171,6 +173,27 @@ public final class ScanSnapshot: @unchecked Sendable {
                 return FolderBaseline(location: location, attributionRoot: attributionRoot,
                                       entries: collection.entries, omittedCoverage: omitted)
             }.value
+        } onCancel: {
+            control.cancel()
+        }
+    }
+
+    /// Compares the data forks of regular files already present in the scan.
+    public func duplicateFiles(in folder: UInt32) async throws -> DuplicateFileReport {
+        let control = try ScanControl()
+        return try await withTaskCancellationHandler {
+            let report = try await Task.detached(priority: .utility) {
+                let candidates = DuplicateCandidates()
+                let available = ss_visit_files(self.handle, folder, { context, id, size in
+                    let candidates = Unmanaged<DuplicateCandidates>.fromOpaque(context!).takeUnretainedValue()
+                    candidates.bySize[size, default: []].append(id)
+                }, Unmanaged.passUnretained(candidates).toOpaque(), control.handle)
+                if control.isCancelled { throw CancellationError() }
+                guard available else { throw CocoaError(.fileReadNoSuchFile) }
+                return try self.matchDuplicateCandidates(candidates.bySize, control: control)
+            }.value
+            try Task.checkCancellation()
+            return report
         } onCancel: {
             control.cancel()
         }
@@ -308,6 +331,16 @@ public final class ScanSnapshot: @unchecked Sendable {
         ss_forget_removed_item(handle, id)
     }
 
+    func indexedFolder(containing relativePath: some Sequence<String>) -> UInt32 {
+        var folder = Self.root
+        for component in relativePath {
+            let child = component.withCString { ss_directory_child(handle, folder, $0) }
+            if child == SSNoItem { break }
+            folder = child
+        }
+        return folder
+    }
+
     public func containsItem(_ id: UInt32) -> Bool {
         ss_item_is_attached(handle, id)
     }
@@ -415,6 +448,10 @@ public final class ScanSnapshot: @unchecked Sendable {
             control.cancel()
         }
     }
+}
+
+private final class DuplicateCandidates {
+    var bySize: [UInt64: [UInt32]] = [:]
 }
 
 public struct FilenameFilters: Hashable, Sendable {

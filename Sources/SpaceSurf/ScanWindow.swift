@@ -264,6 +264,14 @@ private extension ScanWindow {
                 scanProgress(source, skipped: skipped)
             } else {
                 scanSummary(skipped: skipped)
+                if session.scanNeedsRefresh {
+                    Button("Rescan") { session.rescanFolder(ScanSnapshot.root) }
+                        .buttonStyle(.link)
+                        .fixedSize()
+                        .disabled(!session.canStartScan)
+                        .accessibilityLabel("Rescan entire location")
+                        .help("Some scan results may be out of date. Rescan the entire location to update them.")
+                }
                 if session.elapsed != nil && (session.canStartScan || session.isSavingScan) {
                     if session.isSavingScan {
                         ProgressView().controlSize(.small).accessibilityLabel("Saving scan")
@@ -323,6 +331,8 @@ private extension ScanWindow {
                     ProgressView().controlSize(.small)
                     Text("Working…")
                 }
+            } else if session.scanNeedsRefresh {
+                Label("Results may be out of date", systemImage: "exclamationmark.circle")
             } else if let change = session.removalChange {
                 Label(change.method == .trash ? "Moved to Trash" : "Deleted permanently", systemImage: "checkmark.circle")
             } else if session.folderRefresh != nil {

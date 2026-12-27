@@ -34,19 +34,22 @@ extension ScanSnapshot {
                     throw RemovalError("Choose a folder in the current scan.")
                 }
                 try self.withScanAccess {
-                    let base = self.url.resolvingSymlinksInPath()
-                    let replacement = try ScanSnapshot(self.itemURL(id, base: base), control: control)
-                    try self.withRefreshDirectory(of: id, base: base) {
-                        try replacement.walkFolder($0, from: self, control: control)
-                    }
-                    // Verify the same path still names this folder before publishing results.
-                    try self.withRefreshDirectory(of: id, base: base) { _ in
-                        try self.replaceFolder(id, with: replacement, control: control)
-                    }
+                    try self.refreshDirectory(id, base: self.url.resolvingSymlinksInPath(), control: control)
                 }
             }.value
         } onCancel: {
             control.cancel()
+        }
+    }
+
+    private func refreshDirectory(_ id: UInt32, base: URL, control: ScanControl) throws {
+        let replacement = try ScanSnapshot(itemURL(id, base: base), control: control)
+        try withRefreshDirectory(of: id, base: base) {
+            try replacement.walkFolder($0, from: self, control: control)
+        }
+        // Verify the same path still names this folder before publishing results.
+        try withRefreshDirectory(of: id, base: base) { _ in
+            try replaceFolder(id, with: replacement, control: control)
         }
     }
 
@@ -106,7 +109,17 @@ extension ScanSnapshot {
                 if target.kind == .folder { try checkMounts(target.url, parent: fd, device: attributes.st_dev) }
 
                 if method == .trash {
-                    guard let destination = try moveToTrash(target.url), !contains(destination, in: target.base) else { return false }
+                    let destination = try moveToTrash(target.url)
+                    let updated = forgetRemovedItem(target.id)
+                    guard let destination else { return false }
+                    let sourceNeedsRefresh = !updated || (target.kind == .file && attributes.st_nlink > 1)
+                    let root = physicalDirectory(target.base).pathComponents
+                    let parent = physicalDirectory(destination.deletingLastPathComponent()).pathComponents
+                    if parent.starts(with: root) {
+                        return updateAfterTrashMove(target, sourceNeedsRefresh: sourceNeedsRefresh,
+                                                    relativeParent: parent.dropFirst(root.count))
+                    }
+                    return !sourceNeedsRefresh
                 } else {
                     // Darwin's recursive removal stays on the selected filesystem.
                     let flags = target.kind == .folder ? removefile_flags_t(REMOVEFILE_RECURSIVE) : 0
@@ -115,10 +128,38 @@ extension ScanSnapshot {
                         throw RemovalError(error.localizedDescription, needsRefresh: target.kind == .folder)
                     }
                 }
-                if target.kind == .file && attributes.st_nlink > 1 { return false }
-                return forgetRemovedItem(target.id)
+                let updated = forgetRemovedItem(target.id)
+                return updated && !(target.kind == .file && attributes.st_nlink > 1)
             }
         }
+    }
+
+    private func updateAfterTrashMove(_ target: RemovalTarget, sourceNeedsRefresh: Bool,
+                                      relativeParent: ArraySlice<String>) -> Bool {
+        let base = target.base
+        let trashFolder = indexedFolder(containing: relativeParent)
+        guard trashFolder != Self.root else { return false }
+
+        let trashContainsSource = trail(to: target.parent).contains(trashFolder)
+        var sourceIsCurrent = !sourceNeedsRefresh
+        do {
+            let control = try ScanControl()
+            if sourceNeedsRefresh && !trashContainsSource && target.parent != Self.root {
+                let sourceContainsTrash = trail(to: trashFolder).contains(target.parent)
+                try refreshDirectory(target.parent, base: base, control: control)
+                sourceIsCurrent = true
+                if sourceContainsTrash { return true }
+            }
+            try refreshDirectory(trashFolder, base: base, control: control)
+        } catch let error as POSIXError where error.code == .EACCES || error.code == .EPERM {
+            // A Trash folder excluded by the scan's permissions remains excluded.
+            return sourceIsCurrent && scanCoverage().findings.contains {
+                $0.id.folder == trashFolder && $0.id.reason == .permissionDenied && !$0.id.partial
+            }
+        } catch {
+            return false
+        }
+        return sourceIsCurrent || trashContainsSource
     }
 
     private func verifiedAttributes(of id: UInt32, parent: Int32, name: UnsafePointer<CChar>) throws -> stat {
@@ -130,7 +171,7 @@ extension ScanSnapshot {
         return attributes
     }
 
-    private func withParentDirectory<T>(of id: UInt32, base: URL,
+    func withParentDirectory<T>(of id: UInt32, base: URL,
                                         action: (Int32, UnsafePointer<CChar>) throws -> T) throws -> T {
         guard id != Self.root, containsItem(id) else { throw RemovalError("The item is outside the current scan.") }
         let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
@@ -162,10 +203,26 @@ private func moveToSystemTrash(_ url: URL) throws -> URL? {
     return destination as URL?
 }
 
+private func physicalDirectory(_ url: URL) -> URL {
+    // Foundation can shorten /private/tmp to /tmp, which the scan indexes
+    // as a symbolic link. Resolve aliases to the directory the walker visited.
+    url.withUnsafeFileSystemRepresentation { path in
+        guard let path, let resolved = realpath(path, nil) else { return url }
+        defer { free(resolved) }
+        return URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil)
+    }
+}
+
 private func checkMounts(_ url: URL, parent: Int32, device: dev_t) throws {
     var attributes = stat()
     guard fstat(parent, &attributes) == 0 else { throw posixFailure() }
     guard attributes.st_dev == device else { throw RemovalError("This folder is the root of a mounted volume.") }
+
+    // A firmlink can lead to writable contents from a read-only parent.
+    // Check the parent before recursive removal can reach those contents.
+    var filesystem = statfs()
+    guard fstatfs(parent, &filesystem) == 0 else { throw posixFailure() }
+    guard filesystem.f_flags & UInt32(MNT_RDONLY) == 0 else { throw POSIXError(.EROFS) }
 
     var volumes: UnsafeMutablePointer<statfs>?
     let count = getmntinfo_r_np(&volumes, MNT_NOWAIT)

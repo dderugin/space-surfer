@@ -5,6 +5,7 @@ enum FileView: String, CaseIterable, Identifiable {
     case contents = "Contents"
     case outline = "Folders Outline"
     case biggest = "Biggest Files"
+    case duplicates = "Duplicates"
 
     var id: Self { self }
 }
@@ -12,6 +13,7 @@ enum FileView: String, CaseIterable, Identifiable {
 struct FolderPanels: View {
     let snapshot: ScanSnapshot
     let folder: UInt32
+    let folderName: String
     let revision: UInt64
     let isScanning: Bool
     @Binding var selected: Set<UInt32>
@@ -22,7 +24,6 @@ struct FolderPanels: View {
     let removal: UUID?
     let selectMatch: (UInt32) -> Void
     let navigate: (UInt32) -> Void
-    let clearFolder: () -> Void
     let openParent: () -> Void
     let menu: (UInt32) -> ItemContextMenu
 
@@ -54,7 +55,7 @@ struct FolderPanels: View {
     }
 
     private var browserRequest: PageRequest? {
-        guard !showsSearch, mode != .contents else { return nil }
+        guard !showsSearch, mode == .outline || mode == .biggest else { return nil }
         return PageRequest(limit: mode == .outline ? currentPaging.foldersLimit : currentPaging.biggestLimit,
                            revision: revision, isScanning: isScanning)
     }
@@ -100,16 +101,13 @@ struct FolderPanels: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 if folder != ScanSnapshot.root {
-                    Button(action: clearFolder) {
-                        Label {
-                            Text(snapshot.name(folder)).lineLimit(1)
-                        } icon: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
+                    Button(action: openParent) {
+                        Label(folderName, systemImage: "arrow.up")
+                            .lineLimit(1)
                     }
                     .controlSize(.small)
-                    .accessibilityLabel("Clear \(snapshot.name(folder)) folder focus")
-                    .help("Return to All Folders")
+                    .accessibilityLabel("Go up from \(folderName)")
+                    .help("Go to the parent folder")
                 }
                 Spacer(minLength: 0)
             }
@@ -157,11 +155,13 @@ struct FolderPanels: View {
             }
             .frame(height: 24)
 
-            searchFilterBar
+            if showsSearch || mode != .duplicates {
+                searchFilterBar
+            }
             Divider()
             if showsSearch {
                 searchSortHeader
-            } else if mode != .outline {
+            } else if mode == .contents || mode == .biggest {
                 Text("Last modified")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -174,6 +174,13 @@ struct FolderPanels: View {
                                select: selectMatch, menu: menu)
                     .id(SearchIdentity(folder: folder, query: query, filters: filters,
                                        sort: searchControls.sort, removal: removal))
+            } else if mode == .duplicates {
+                if isScanning {
+                    emptyMessage("Duplicate checking starts when the scan finishes.")
+                } else {
+                    DuplicatesView(snapshot: snapshot, folder: folder, selected: selected, select: selectMatch, menu: menu)
+                        .id(folder)
+                }
             } else {
                 browserContents
             }
@@ -258,22 +265,18 @@ struct FolderPanels: View {
     }
 
     @ViewBuilder private var browserContents: some View {
-        let page = switch mode {
-        case .contents: direct
-        case .outline: folders?.page(in: folder)
-        case .biggest: biggest?.page(in: folder)
-        }
+        let outline = mode == .outline
+        let page = (outline ? folders : biggest)?.page(in: folder)
         if mode == .contents {
-            contentsList(page)
+            contentsList(direct)
         } else if page?.failed == true {
             emptyMessage("Files couldn’t load.")
         } else if let items = page?.items, items.ids.isEmpty {
-            let message = switch mode {
-            case .contents: isScanning ? "Waiting for items…" : "This folder is empty."
-            case .outline: isScanning ? "Looking for folders…" : "No subfolders."
-            case .biggest: isScanning ? "Looking for files…" : "No files in this folder."
+            if outline {
+                emptyMessage(isScanning ? "Looking for folders…" : "No subfolders.")
+            } else {
+                emptyMessage(isScanning ? "Looking for files…" : "No files in this folder.")
             }
-            emptyMessage(message)
         } else if let items = page?.items {
             fileList(items).id(FileListIdentity(folder: folder, mode: mode))
         } else {
@@ -299,9 +302,9 @@ struct FolderPanels: View {
                     ForEach(ids.indices, id: \.self) { index in
                         let id = ids[index]
                         VStack(spacing: 0) {
-                            ItemRow(snapshot: snapshot, id: id, showsModified: true,
-                                    selected: selected.contains(id), menu: menu(id),
-                                    action: { if ready { navigate(id) } })
+                            FinderNamedRow(row: ItemRow(snapshot: snapshot, id: id, showsModified: true,
+                                                        selected: selected.contains(id), menu: menu(id),
+                                                        action: { if ready { navigate(id) } }))
                         }
                         .id(index)
                     }
@@ -357,11 +360,11 @@ struct FolderPanels: View {
                         }
                     }
                     if page.total > page.ids.count {
-                        Button(mode == .biggest ? "Show More Files" : mode == .outline ? "Show More Folders" : "Show More Items") {
-                            switch mode {
-                            case .contents: paging.directLimit += pageSize
-                            case .outline: paging.foldersLimit += pageSize
-                            case .biggest: paging.biggestLimit += pageSize
+                        Button(mode == .outline ? "Show More Folders" : "Show More Files") {
+                            if mode == .outline {
+                                paging.foldersLimit += pageSize
+                            } else {
+                                paging.biggestLimit += pageSize
                             }
                         }
                         .padding(6)
@@ -484,7 +487,7 @@ private struct FileListIdentity: Hashable {
     let mode: FileView
 }
 
-private func emptyMessage(_ text: String) -> some View {
+func emptyMessage(_ text: String) -> some View {
     Text(text)
         .font(.callout)
         .foregroundStyle(.secondary)

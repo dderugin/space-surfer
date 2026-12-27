@@ -39,6 +39,7 @@ final class ScanSession {
     private(set) var stoppedEarly = false
     var removalFailure: String?
     private(set) var removalChange: RemovalChange?
+    private(set) var scanNeedsRefresh = false
     private(set) var folderRefresh: UUID?
     private(set) var cleanupIDs: Set<UInt32> = []
 
@@ -174,6 +175,7 @@ final class ScanSession {
             scanned = UInt64(snapshot.item(id).descendants)
             elapsed = start.duration(to: .now)
             stoppedEarly = false
+            scanNeedsRefresh = false
         }
         skipped = snapshot.progress.skipped
         cleanupIDs = cleanupIDs.filter(snapshot.containsItem)
@@ -195,14 +197,10 @@ final class ScanSession {
     }
 
     func trashCleanupSelection(_ ids: Set<UInt32>) {
-        requestRemoval(ids.intersection(cleanupIDs), using: .trash, fromCleanupReview: true)
+        requestRemoval(ids.intersection(cleanupIDs), using: .trash)
     }
 
     func requestRemoval(_ ids: Set<UInt32>, using method: RemovalMethod) {
-        requestRemoval(ids, using: method, fromCleanupReview: false)
-    }
-
-    private func requestRemoval(_ ids: Set<UInt32>, using method: RemovalMethod, fromCleanupReview: Bool) {
         guard canStartScan, let snapshot = result, !ids.isEmpty, !ids.contains(ScanSnapshot.root) else { return }
         removalFailure = nil
         activity = .preparingRemoval
@@ -211,7 +209,7 @@ final class ScanSession {
                 let batch = try await Task.detached(priority: .userInitiated) { try RemovalBatch(snapshot: snapshot, ids: ids) }.value
                 if method == .trash {
                     activity = .removing
-                    await remove(batch, from: snapshot, using: method, keepCleanupReview: fromCleanupReview)
+                    await remove(batch, from: snapshot, using: method)
                 } else {
                     activity = .confirmingRemoval(batch)
                 }
@@ -232,30 +230,19 @@ final class ScanSession {
         if case .confirmingRemoval = activity { activity = .idle }
     }
 
-    private func remove(_ batch: RemovalBatch, from snapshot: ScanSnapshot, using method: RemovalMethod,
-                        keepCleanupReview: Bool = false) async {
+    private func remove(_ batch: RemovalBatch, from snapshot: ScanSnapshot, using method: RemovalMethod) async {
         defer { if isRemoving { activity = .idle } }
         let outcome = await Task.detached(priority: .userInitiated) { batch.run(on: snapshot, using: method) }.value
         skipped = snapshot.progress.skipped
         if !outcome.removed.isEmpty {
             cleanupIDs = cleanupIDs.filter { id in
-                snapshot.trail(to: id).allSatisfy { outcome.removed[$0] == nil }
+                snapshot.containsItem(id) && snapshot.trail(to: id).allSatisfy { outcome.removed[$0] == nil }
             }
             folderRefresh = nil
             removalChange = RemovalChange(removed: outcome.removed, method: method)
         }
-        if outcome.needsRefresh {
-            if keepCleanupReview || !cleanupIDs.isEmpty {
-                do {
-                    try await refreshFolder(ScanSnapshot.root, in: snapshot)
-                } catch {
-                    failure = "Couldn’t refresh the scan after removing items. \(error.localizedDescription)"
-                }
-            } else {
-                activity = .idle
-                scan(snapshot.url)
-            }
-        } else if !outcome.removed.isEmpty {
+        scanNeedsRefresh = scanNeedsRefresh || outcome.needsRefresh
+        if outcome.needsRefresh || !outcome.removed.isEmpty {
             refreshVolumeSpace(for: snapshot)
         }
         if !outcome.failures.isEmpty {
@@ -275,6 +262,7 @@ final class ScanSession {
             volumeSpace = nil
             failure = nil
             removalChange = nil
+            scanNeedsRefresh = false
             folderRefresh = nil
             cleanupIDs.removeAll()
             scanned = 0

@@ -9,6 +9,7 @@ struct SpaceMap: View {
     let activate: (UInt32) -> Void
     let menu: (UInt32) -> ItemContextMenu
     @Environment(\.colorScheme) private var colorScheme
+    @ViewState private var displayNames: [UInt32: String] = [:]
 
     var body: some View {
         let entries = mapEntries(ids.map(snapshot.item), isScanning: isScanning)
@@ -38,16 +39,24 @@ struct SpaceMap: View {
                     ForEach(entries, id: \.id, content: tileView)
                 }
             }
-            MapHoverDetails(snapshot: snapshot, entries: entries, isScanning: isScanning, chart: chart) { point, bounds in
+            MapHoverDetails(snapshot: snapshot, entries: entries, isScanning: isScanning, chart: chart,
+                            displayNames: displayNames) { point, bounds in
                 layoutTreemap(entries[...], in: bounds).first { $0.drawingFrame.contains(point) }?.entry.id
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Storage treemap")
+            .task(id: Set(entries.map(\.id))) { await loadDisplayNames(for: entries) }
         }
     }
 
+    private func loadDisplayNames(for entries: [MapEntry]) async {
+        let names = await FinderInfo.displayNames(for: entries.map(\.id), in: snapshot, reusing: displayNames)
+        guard !Task.isCancelled else { return }
+        displayNames = names
+    }
+
     private func tileView(_ entry: MapEntry) -> some View {
-        let name = snapshot.name(entry.id)
+        let name = displayNames[entry.id] ?? snapshot.name(entry.id)
         let allocation = entry.allocationLabel(isScanning: isScanning)
         return Button {
             activate(entry.id)

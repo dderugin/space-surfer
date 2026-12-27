@@ -304,6 +304,22 @@ bool ss_item_is_attached(SSScan *scan, uint32_t id) {
     return attached;
 }
 
+uint32_t ss_directory_child(SSScan *scan, uint32_t parent, const char *name) {
+    read_lock(scan);
+    uint32_t result = SSNoItem;
+    if (is_attached(scan, parent)) {
+        for (uint32_t id = scan->items[parent].first_child; id != SSNoItem; id = scan->items[id].next_sibling) {
+            SSItem item = scan->items[id];
+            if (item.kind == SSDirectory && strcmp(scan->names + item.name_offset, name) == 0) {
+                result = id;
+                break;
+            }
+        }
+    }
+    unlock(scan);
+    return result;
+}
+
 bool ss_item_matches(SSScan *scan, uint32_t id, const struct stat *attributes) {
     read_lock(scan);
     bool matches = false;
@@ -362,22 +378,6 @@ static void detach_branch(SSItem *items, uint32_t id) {
     // from queries and subsequent file operations.
     removed->flags |= detached;
     removed->next_sibling = SSNoItem;
-}
-
-bool ss_forget_removed_item(SSScan *scan, uint32_t id) {
-    if (id == 0 || !atomic_load_explicit(&scan->finished, memory_order_acquire)) return false;
-    write_lock(scan);
-    bool can_detach = is_attached(scan, id) && !(scan->items[id].flags & has_hard_links);
-    if (can_detach) {
-        detach_branch(scan->items, id);
-        if (scan->items[id].kind == SSDirectory) {
-            prune_coverage(scan, id);
-            // Any omitted detail might have belonged to the removed subtree.
-            can_detach = scan->omitted_skips == 0;
-        }
-    }
-    unlock(scan);
-    return can_detach;
 }
 
 static bool lower_priority(const SSItem *items, uint32_t left, uint32_t right) {
@@ -446,6 +446,25 @@ bool ss_visit_folders(SSScan *scan, uint32_t folder, SSFolderVisitor visitor, vo
             SSItem item = scan->items[id];
             if (item.kind == SSDirectory) visitor(context, id, item.parent, scan->names + item.name_offset,
                                                  item.name_length, item.allocated);
+        }
+    }
+    unlock(scan);
+    return available;
+}
+
+bool ss_visit_files(SSScan *scan, uint32_t folder, SSFileVisitor visitor, void *context, const SSControl *control) {
+    if (!atomic_load_explicit(&scan->finished, memory_order_acquire)) return false;
+    read_lock(scan);
+    bool available = scan->has_root && is_attached(scan, folder) && scan->items[folder].kind == SSDirectory;
+    if (available) {
+        size_t visited = 0;
+        for (uint32_t id = scan->items[folder].first_child; id != SSNoItem;
+             id = next_ranked_item(scan->items, folder, id, true)) {
+            if ((visited++ & 1023) == 0 && ss_is_cancelled(control)) {
+                available = false;
+                break;
+            }
+            if (scan->items[id].kind == SSFile) visitor(context, id, scan->identities[id].logical_size);
         }
     }
     unlock(scan);
@@ -681,15 +700,17 @@ static int prepare_link_updates(SSScan *scan, uint32_t folder, const SSScan *sou
     if (!((scan->items[folder].flags | source_flags) & has_hard_links)) return 0;
     size_t source_count = source ? source->item_count : 0;
     size_t capacity = 0;
-    for (uint32_t id = scan->items[folder].first_child; id != SSNoItem;
-         id = next_ranked_item(scan->items, folder, id, true)) capacity += is_linked(scan->items[id]);
+    for (uint32_t id = folder; id != SSNoItem;
+         id = id == folder ? scan->items[folder].first_child : next_ranked_item(scan->items, folder, id, true)) {
+        capacity += is_linked(scan->items[id]);
+    }
     for (size_t id = 1; id < source_count; id++) capacity += is_linked(source->items[id]);
     if (!capacity) return 0;
     LinkUpdate *links = calloc(capacity, sizeof(*links));
     if (!links) return ENOMEM;
     size_t length = 0;
-    for (uint32_t id = scan->items[folder].first_child; id != SSNoItem;
-         id = next_ranked_item(scan->items, folder, id, true)) {
+    for (uint32_t id = folder; id != SSNoItem;
+         id = id == folder ? scan->items[folder].first_child : next_ranked_item(scan->items, folder, id, true)) {
         if (is_linked(scan->items[id])) links[length++].identity = scan->identities[id];
     }
     for (size_t id = 1; id < source_count; id++) {
@@ -766,6 +787,29 @@ static void apply_link_updates(SSScan *scan, LinkUpdate *links, size_t count, bo
         item->flags |= has_hard_links;
         item->allocated = allocated;
     }
+}
+
+bool ss_forget_removed_item(SSScan *scan, uint32_t id) {
+    if (id == 0 || !atomic_load_explicit(&scan->finished, memory_order_acquire)) return false;
+    LinkUpdate *links = NULL;
+    size_t count = 0;
+    bool complete = false;
+    write_lock(scan);
+    if (is_attached(scan, id)) {
+        bool has_links = scan->items[id].flags & has_hard_links;
+        int error = prepare_link_updates(scan, id, NULL, &links, &count);
+        detach_branch(scan->items, id);
+        if (!error) apply_link_updates(scan, links, count, false);
+        complete = !has_links;
+        if (scan->items[id].kind == SSDirectory) {
+            prune_coverage(scan, id);
+            // Any omitted detail might have belonged to the removed subtree.
+            complete = complete && scan->omitted_skips == 0;
+        }
+    }
+    unlock(scan);
+    free(links);
+    return complete;
 }
 
 int ss_index_finalize_hard_links(SSScan *scan, const SSControl *control) {

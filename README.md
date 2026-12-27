@@ -8,9 +8,9 @@ Space Surfer is a free, open-source disk space analyzer for macOS. Scan a disk o
 
 [Space Surfer website](https://dderugin.github.io/space-surfer/)
 
-**[Download Space Surfer v0.2.0 for macOS (.dmg)](https://github.com/dderugin/space-surfer/releases/download/v0.2.0/Space-Surfer-v0.2.0-macOS.dmg)**
+**[Download Space Surfer v0.3.0 for macOS (.dmg)](https://github.com/dderugin/space-surfer/releases/download/v0.3.0/Space-Surfer-v0.3.0-macOS.dmg)**
 
-Requires macOS 14 or later on Apple silicon or Intel. Open the DMG and drag **Space Surfer.app** into **Applications**. A [ZIP download](https://github.com/dderugin/space-surfer/releases/download/v0.2.0/Space-Surfer-v0.2.0-macOS.zip) is also available.
+Requires macOS 14 or later on Apple silicon or Intel. Open the DMG and drag **Space Surfer.app** into **Applications**. A [ZIP download](https://github.com/dderugin/space-surfer/releases/download/v0.3.0/Space-Surfer-v0.3.0-macOS.zip) is also available.
 
 This release is ad hoc signed and has no Apple notarization. If Gatekeeper shows a first-launch warning, see [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
@@ -55,7 +55,7 @@ Build a universal bundle with `bash scripts/build-app.sh --universal --build-sys
 
 ## Explore a scan
 
-Click **Scan Macintosh HD** to scan the startup drive, **Scan Home Folder** to scan your account’s home directory, or **Scan Folder…** to choose a folder or another mounted drive. The progress banner appears immediately, and the map and file browser update as the scanner discovers items. **Stop Scan** keeps the partial results available. Click a folder tile to focus the map and file browser on that folder. Click the focused folder chip, **All Folders**, or press **Esc** to clear the focus. Use the intermediate breadcrumbs to jump to an ancestor.
+Click **Scan Macintosh HD** to scan the startup drive, **Scan Home Folder** to scan your account’s home directory, or **Scan Folder…** to choose a folder or another mounted drive. The progress banner appears immediately, and the map and file browser update as the scanner discovers items. **Stop Scan** keeps the partial results available. Click a folder tile to focus the map and file browser on that folder. Click the up arrow beside the focused folder name to go up one level. Click **All Folders** to return to the scan root, or click a breadcrumb to jump to an ancestor.
 
 Click a drive or favorite in the sidebar to start a scan directly. Use **Add Favorite…** in the sidebar or right-click a folder row or map item and choose **Add to Favorites**. Right-click a favorite to remove its shortcut. The sidebar button or **⌃⌘S** hides or shows the sidebar.
 
@@ -81,9 +81,11 @@ Use **This Folder** to search within the focused folder and its subfolders. Choo
 
 In **Search Results**, click **Size** or **Last modified** to sort all matches by allocated size or modification date. Click the same column again to reverse the order. Your search scope and filters stay active.
 
+Open **Duplicates** to find files with identical contents in the focused folder and its subfolders. Click **All Folders** to check the entire scan. Each group shows the copies, their paths, and the content size per file. The check compares the main file contents (the data fork), skips cloud-only files, and counts hard links to the same file once.
+
 **File types** shows the allocated space used by each category in the focused folder and its subfolders. Click a category to filter the results, or click it again to clear the category. The filename and minimum-size filters still apply. File tiles and sectors use the same category colors in both maps.
 
-Command-click files and folders to build a selection. Right-click a selected row or map tile to see **Get Info**, **Move to Trash**, and **Delete Permanently…** for the selection. **Get Info** opens Finder’s standard Info window for each item. macOS may ask for permission to control Finder on first use. The context menu names the item or shows how many selected items the actions apply to. Right-clicking an unselected item opens actions for that item. Removal is available after you finish or stop the scan. Permanent deletion asks for one confirmation and includes the contents of selected folders. Moving items to Trash frees space when the Trash is emptied. The results refresh after removal.
+Command-click files and folders to build a selection. Right-click a selected row or map tile to see **Get Info**, **Move to Trash**, and **Delete Permanently…** for the selection. **Get Info** opens Finder’s standard Info window for each item. macOS may ask for permission to control Finder on first use. The context menu names the item or shows how many selected items the actions apply to. Right-clicking an unselected item opens actions for that item. Removal is available after you finish or stop the scan. Permanent deletion asks for one confirmation and includes the contents of selected folders. Moving items to Trash frees space when the Trash is emptied. The results update after removal. If some results may be out of date, use **Rescan** to refresh the entire scanned location.
 
 To review cleanup candidates together, right-click a file or folder in the map or search results and choose **Add to Cleanup Review**. Open **Cleanup Review** below the results to see each item’s path, allocated size, and last-modified date. Select rows and choose **Move Selected to Trash…**, or choose **Remove from Review** to take them off the list without changing them on disk. The list belongs to the current scan.
 
@@ -102,7 +104,7 @@ The suite exercises bulk and POSIX scans, ranking, removal, the scan session, an
 ## Architecture
 
 - **DiskWalker** reads directory metadata in bulk with a POSIX fallback. Up to four workers share a queue of 32 open directories. When the queue is full, workers traverse the next directory locally. Each worker publishes its progress in batches, and all workers share one hard-link table. After cancellation, the scanner joins the workers and closes pending directories before making the partial index available for removal actions. `ScanIndex.c` updates compact records and filename storage in short batches under a write lock. Ranking uses a bounded heap for the requested page. Filename search reads the existing name storage in short batches and resumes from a cursor as directories are indexed. Item IDs and ancestry stay stable for a scan, even when a removed branch has been detached from the index.
-- **ScanCore** owns the native handles and provides asynchronous ranking, cancellation, and security-scoped access. `ItemRemoval` checks the scanned identities of the root, ancestor folders, and selected item during preparation and again before changing the filesystem. `RemovalBatch` collapses overlapping selections and reports partial failures. The app refreshes the scan when hard links, a move within the scanned volume, or a partial folder deletion make a local update insufficient.
+- **ScanCore** owns the native handles and provides asynchronous ranking, cancellation, and security-scoped access. `ItemRemoval` checks the scanned identities of the root, ancestor folders, and selected item during preparation and again before changing the filesystem. `RemovalBatch` collapses overlapping selections and reports partial failures. The app updates the index on removal and refreshes the affected folders when it can. A full rescan starts only when requested.
 - **SpaceSurf** uses `ScanSession` to coordinate one active operation. `ScanWindow` presents the app state and dialogs. `ResultsView` owns navigation and selection, while `FolderPanels`, `FolderOutline`, and `SpaceMap` render the results. The browser reuses pages for an unchanged query and refreshes them as live progress advances or a scan completes.
 
 ## Benchmark

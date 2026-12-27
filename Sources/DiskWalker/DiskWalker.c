@@ -57,7 +57,7 @@ enum {
     batch_capacity = buffer_size / (sizeof(uint32_t) + sizeof(attribute_set_t)),
     posix_batch_capacity = 128,
     bulk_identity_attributes = ATTR_CMN_DEVID | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_FILEID,
-    bulk_file_attributes = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
+    bulk_file_attributes = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH,
 };
 static const int directory_flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
 
@@ -231,6 +231,7 @@ static bool read_stat(int fd, SSEntry *entry) {
     if (S_ISREG(attributes.st_mode)) {
         entry->kind = SSFile;
         entry->allocated = attributes.st_blocks > 0 ? (uint64_t)attributes.st_blocks * 512 : 0;
+        entry->identity.logical_size = attributes.st_size > 0 ? (uint64_t)attributes.st_size : 0;
         entry->link_count = attributes.st_nlink;
     } else if (S_ISDIR(attributes.st_mode)) {
         entry->kind = SSDirectory;
@@ -367,12 +368,14 @@ static BulkEntryResult decode_bulk_attributes(int fd, const unsigned char *field
         return bulk_entry_ready;
     }
 
-    int64_t allocated;
+    int64_t allocated, logical_size;
     if (!read_field(&field, end, &entry->link_count, sizeof(entry->link_count)) ||
-        !read_field(&field, end, &allocated, sizeof(allocated))) return bulk_entry_invalid;
+        !read_field(&field, end, &allocated, sizeof(allocated)) ||
+        !read_field(&field, end, &logical_size, sizeof(logical_size))) return bulk_entry_invalid;
 
     entry->kind = SSFile;
     entry->allocated = allocated > 0 ? (uint64_t)allocated : 0;
+    entry->identity.logical_size = logical_size > 0 ? (uint64_t)logical_size : 0;
     return bulk_entry_ready;
 }
 
@@ -500,8 +503,13 @@ static int walk_children(Walker *walker, DirectoryJob parent) {
 }
 
 static int walk_folder(Walker *walker, DirectoryJob job) {
-    if (walk_stopped(walker->context)) return ECANCELED;
-    int error = walker->context->use_bulk
+    WalkContext *context = walker->context;
+    if (walk_stopped(context)) return ECANCELED;
+    // At the startup root, bulk enumeration can report the system-volume
+    // sides of firmlinks. Use the same path lookup as removal verification.
+    bool startup_root = job.folder == 0 && context->has_startup_data &&
+                        same_identity(context->scan->root_attributes, context->root);
+    int error = context->use_bulk && !startup_root
         ? read_bulk(walker, job.fd, job.folder)
         : read_posix(walker, job.fd, job.folder);
     if (fatal_error(error)) return error;

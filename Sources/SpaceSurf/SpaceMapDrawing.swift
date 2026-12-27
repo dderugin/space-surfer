@@ -81,6 +81,7 @@ struct MapHoverDetails<Chart: View>: View {
     let isScanning: Bool
     let chart: Chart
     var usesAppKitTracking = false
+    var displayNames: [UInt32: String] = [:]
     let itemAtPoint: (CGPoint, CGRect) -> UInt32?
     @ViewState private var hoveredID: UInt32?
 
@@ -103,7 +104,8 @@ struct MapHoverDetails<Chart: View>: View {
         }
         .overlay(alignment: .bottomLeading) {
             if let entry = entries.first(where: { $0.id == hoveredID }) {
-                let detail = [snapshot.name(entry.id), entry.allocationLabel(isScanning: isScanning),
+                let name = displayNames[entry.id] ?? snapshot.name(entry.id)
+                let detail = [name, entry.allocationLabel(isScanning: isScanning),
                               entry.category?.title].compactMap { $0 }.joined(separator: " · ")
                 Text(detail)
                     .font(.caption)

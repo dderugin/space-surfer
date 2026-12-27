@@ -12,6 +12,7 @@ typedef struct {
     int64_t modified_seconds;
     int32_t birth_nanoseconds;
     dev_t device;
+    uint64_t logical_size;
 } SSFileIdentity;
 
 // Workers append batches. Readers and post-scan removals use lock

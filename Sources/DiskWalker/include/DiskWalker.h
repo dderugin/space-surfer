@@ -106,6 +106,10 @@ SSSkipReport ss_copy_skips(SSScan *scan, SSSkip *output, size_t capacity);
 typedef void (*SSFolderVisitor)(void *context, uint32_t id, uint32_t parent, const char *name,
                                 size_t name_length, uint64_t allocated);
 bool ss_visit_folders(SSScan *scan, uint32_t folder, SSFolderVisitor visitor, void *context, const SSControl *control);
+// Visits regular files under an indexed folder after the walk ends, including stopped walks.
+// The callback must not call back into the scan.
+typedef void (*SSFileVisitor)(void *context, uint32_t id, uint64_t logical_size);
+bool ss_visit_files(SSScan *scan, uint32_t folder, SSFileVisitor visitor, void *context, const SSControl *control);
 SSFileCategory ss_file_category(SSItem item);
 // Writes one total per category for regular files under the folder.
 void ss_file_type_totals(SSScan *scan, uint32_t folder, SSFileTypeTotal output[SSFileCategoryCount],
@@ -114,6 +118,7 @@ size_t ss_copy_name(SSScan *scan, uint32_t id, char *output, size_t capacity);
 // Returns the required number of IDs and writes the root-to-item path if it fits.
 size_t ss_copy_trail(SSScan *scan, uint32_t id, uint32_t *output, size_t capacity);
 bool ss_item_is_attached(SSScan *scan, uint32_t id);
+uint32_t ss_directory_child(SSScan *scan, uint32_t parent, const char *name);
 bool ss_item_matches(SSScan *scan, uint32_t id, const struct stat *attributes);
 bool ss_scan_root_matches(SSScan *scan, int fd);
 bool ss_forget_removed_item(SSScan *scan, uint32_t id);

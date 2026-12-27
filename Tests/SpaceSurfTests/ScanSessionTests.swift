@@ -70,6 +70,52 @@ import Testing
 }
 
 @MainActor
+@Test func removalKeepsTheScanUntilTheUserRequestsARescan() async throws {
+    let root = try makeSessionFixture()
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    let removed = root.appending(path: "Remove.bin")
+    let retained = root.appending(path: "Retain.bin")
+    let folder = root.appending(path: "Other", directoryHint: .isDirectory)
+    try Data(repeating: 1, count: 8_192).write(to: removed)
+    try files.linkItem(at: removed, to: retained)
+    try files.createDirectory(at: folder, withIntermediateDirectories: false)
+
+    let session = ScanSession()
+    session.scan(root)
+    try await waitForState { session.canStartScan }
+    let snapshot = try #require(session.result)
+    let initialBytes = snapshot.item(ScanSnapshot.root).allocated
+    let removedIDs = try await snapshot.searchFilenames("Remove.bin", limit: 1).ids
+    let removedID = try #require(removedIDs.first)
+    let folderIDs = try await snapshot.searchFilenames("Other", limit: 1).ids
+    let folderID = try #require(folderIDs.first)
+    let newcomer = root.appending(path: "New.bin")
+    try Data([2]).write(to: newcomer)
+
+    session.requestRemoval([removedID], using: .permanent)
+    try await waitForState { !session.isRemoving }
+    session.confirmRemoval(try #require(session.permanentRemoval))
+    try await waitForState { session.canStartScan }
+    #expect(session.result === snapshot)
+    #expect(session.scanNeedsRefresh)
+    #expect(session.folderRefresh == nil)
+    #expect(!snapshot.containsItem(removedID))
+    #expect(snapshot.item(ScanSnapshot.root).allocated == initialBytes)
+
+    session.rescanFolder(folderID)
+    try await waitForState { session.canStartScan }
+    #expect(session.scanNeedsRefresh)
+    #expect(try await snapshot.searchFilenames("New.bin", limit: 1).ids.isEmpty)
+
+    session.rescanFolder(ScanSnapshot.root)
+    try await waitForState { session.canStartScan }
+    #expect(session.result === snapshot)
+    #expect(!session.scanNeedsRefresh)
+    #expect(try await snapshot.searchFilenames("New.bin", limit: 1).ids.count == 1)
+}
+
+@MainActor
 @Test func rescanningReleasesCompletedAndCancelledSnapshots() async throws {
     let root = try makeSessionFixture()
     defer { try? FileManager.default.removeItem(at: root) }

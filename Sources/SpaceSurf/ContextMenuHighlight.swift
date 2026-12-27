@@ -49,6 +49,7 @@ private final class MenuTargetView: NSView, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
         menu.addItem(.sectionHeader(title: actions.title))
+        menu.addItem(ClosureMenuItem("Open in Finder", action: actions.reveal))
         menu.addItem(ClosureMenuItem("Quick Look", action: actions.preview))
         menu.addItem(ClosureMenuItem("Get Info", action: actions.info))
         menu.addItem(ClosureMenuItem("Copy Path", action: actions.copyPath))

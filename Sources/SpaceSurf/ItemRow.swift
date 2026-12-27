@@ -4,6 +4,7 @@ import SwiftUI
 struct ItemContextMenu: View {
     let title: String
     let canRemove: Bool
+    let reveal: () -> Void
     let preview: () -> Void
     let info: () -> Void
     let copyPath: () -> Void
@@ -15,6 +16,7 @@ struct ItemContextMenu: View {
 
     var body: some View {
         Section(title) {
+            Button("Open in Finder", action: reveal)
             Button("Quick Look", action: preview)
             Button("Get Info", action: info)
             Button("Copy Path", action: copyPath)
@@ -43,9 +45,11 @@ struct ItemRow: View {
 
     let snapshot: ScanSnapshot
     let id: UInt32
+    var displayName: String?
     var parent: String?
     var depth = 0
     var expanded: Bool?
+    var showsSize = true
     var showsModified = false
     var alignsSearchColumns = false
     let selected: Bool
@@ -54,9 +58,11 @@ struct ItemRow: View {
 
     var body: some View {
         let item = snapshot.item(id)
-        let name = snapshot.name(id)
+        let filename = snapshot.name(id)
+        let name = displayName ?? filename
         let size = Design.size(item.allocated)
         let modified = showsModified ? snapshot.modificationDate(for: id) : nil
+        let details = showsSize ? "\(name), \(size)" : name
         Button(action: action) {
             HStack(spacing: 7) {
                 if let expanded {
@@ -84,8 +90,10 @@ struct ItemRow: View {
                     folderChevron
                 }
                 Spacer(minLength: 3)
-                Text(size).monospacedDigit().fixedSize()
-                    .frame(width: alignsSearchColumns ? Self.sizeColumnWidth : nil, alignment: .trailing)
+                if showsSize {
+                    Text(size).monospacedDigit().fixedSize()
+                        .frame(width: alignsSearchColumns ? Self.sizeColumnWidth : nil, alignment: .trailing)
+                }
                 if !alignsSearchColumns && item.kind == .folder && expanded == nil {
                     folderChevron
                 }
@@ -108,10 +116,9 @@ struct ItemRow: View {
         }
         .buttonStyle(.plain)
         .itemContextMenu(menu, cornerRadius: 5)
-        .accessibilityLabel(modified.map { "\(name), \(size), last modified \($0.formatted(date: .long, time: .omitted))" }
-                            ?? "\(name), \(size)")
+        .accessibilityLabel(modified.map { "\(details), last modified \($0.formatted(date: .long, time: .omitted))" } ?? details)
         .accessibilityValue(expanded.map { $0 ? "Expanded" : "Collapsed" } ?? (selected ? "Selected" : ""))
-        .help(parent.map { "\($0) › \(name)" } ?? name)
+        .help(parent.map { "\($0) › \(filename)" } ?? filename)
         Divider().padding(.leading, 6 + CGFloat(min(depth, 8)) * 14)
     }
 
@@ -120,6 +127,23 @@ struct ItemRow: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .accessibilityHidden(true)
+    }
+}
+
+struct FinderNamedRow: View {
+    let row: ItemRow
+    @ViewState private var resolved: (id: UInt32, name: String?)?
+
+    var body: some View {
+        var namedRow = row
+        // Contents reuses row views by position as the ranked item IDs change.
+        namedRow.displayName = resolved?.id == row.id ? resolved?.name : nil
+        return namedRow.task(id: row.id) {
+            let url = row.snapshot.url(for: row.id)
+            let name = await Task.detached(priority: .utility) { FinderInfo.displayName(for: url) }.value
+            guard !Task.isCancelled else { return }
+            resolved = (row.id, name)
+        }
     }
 }
 
